@@ -132,7 +132,7 @@ function documentHead({ title, description, canonical, prefix, noindex = false, 
     <script src="${prefix}js/site-theme.js?v=20261030-day-mode"></script>
     <script src="${prefix}js/theme-jets.js?v=20261118-beam" defer></script>
     <link rel="stylesheet" href="${prefix}css/style.css?v=20261118-beam" />
-    <link rel="stylesheet" href="${prefix}css/blog.css?v=20261128-index" />`.replace(/[ \t]+$/gm, '');
+    <link rel="stylesheet" href="${prefix}css/blog.css?v=20261129-no-filters" />`.replace(/[ \t]+$/gm, '');
 }
 
 function renderArticle(post, index, posts, commentsConfig) {
@@ -162,7 +162,8 @@ function renderArticle(post, index, posts, commentsConfig) {
   // Besides the body, the article's own face sets the back link, the deck,
   // facts and notice, the contents, the closing line, the neighbours and the
   // foot bar, so their words are cut with the prose (scripts/article-fonts.mjs).
-  const back = '<a class="article-back" href="../index.html#journal"><span aria-hidden="true">←</span> 返回文章列表</a>';
+  // It leads back to the article's own category in the home catalog.
+  const back = `<a class="article-back" href="../index.html#catalog-${post.categorySlug}"><span aria-hidden="true">←</span> 返回文章列表</a>`;
   const deck = post.deck ? `<p class="article-deck">${escape(post.deck)}</p>` : '';
   const factList = `<dl class="article-facts">${facts.map(([name, code, value]) => `<div><dt>${name} <span aria-hidden="true">/ ${code}</span></dt><dd>${value}</dd></div>`).join('')}</dl>`;
   const notice = post.demo ? '<p class="demo-notice">这是一篇用于预览版式的示例文章，不代表作者的真实经历或正式发布内容。</p>' : '';
@@ -244,6 +245,8 @@ ${structuredData}
   return { html, fonts };
 }
 
+// Its way back opens the catalog on the first category, as an article's
+// back link opens it on that article's own.
 function render404() {
   return `<!doctype html>
 ${generated}
@@ -255,7 +258,7 @@ ${generated}
   <body class="not-found-page">
     <canvas class="lost-sky" data-star-sky aria-hidden="true"></canvas>
     ${siteHeader('/')}
-    <main class="not-found" id="main-content" tabindex="-1"><p class="eyebrow">LOST IN SPACE</p><p class="error-code" aria-hidden="true">404<span>.</span></p><h1>这一页，偏离了轨道。</h1><p>链接可能已经改变，或这段故事还没有写下。<br />回到熟悉的坐标，继续探索。</p><a class="text-link" href="/index.html#journal">返回文章列表 <span aria-hidden="true">↗</span></a></main>
+    <main class="not-found" id="main-content" tabindex="-1"><p class="eyebrow">LOST IN SPACE</p><p class="error-code" aria-hidden="true">404<span>.</span></p><h1>这一页，偏离了轨道。</h1><p>链接可能已经改变，或这段故事还没有写下。<br />回到熟悉的坐标，继续探索。</p><a class="text-link" href="/index.html#catalog-${categories[0].slug}">返回文章列表 <span aria-hidden="true">↗</span></a></main>
     ${siteFooter('/')}
   </body>
 </html>
@@ -273,6 +276,8 @@ ${published.map(post => `<item><title>${escape(post.title)}</title><link>${postU
 `;
 }
 
+// How many of the newest articles the home page's latest articles show.
+const latestCount = 3;
 const journalEmpty = '<div class="journal-empty"><span class="empty-orbit" aria-hidden="true"></span><h3>文章正在酝酿</h3><p>关于技术、生活与思考的记录，会陆续出现在这里。</p><a href="#about" class="text-link">先认识一下我 <span aria-hidden="true">↗</span></a></div>';
 const archiveEmpty = '<p class="archive-empty">这里将按时间，收好每一篇文章。<span>第一篇，敬请期待。</span></p><span class="archive-axis" aria-hidden="true"></span>';
 
@@ -378,7 +383,9 @@ export async function buildBlog({ root = defaultRoot, checkOnly = false } = {}) 
   artifacts.set('robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${site}/sitemap.xml\n`);
   artifacts.set('404.html', render404().replace(/[ \t]+$/gm, ''));
   let homepage = await readFile(resolve(root, 'index.html'), 'utf8');
-  homepage = replaceRegion(homepage, 'posts', renderCards(posts));
+  // The latest articles show the newest three (js/blog.js does the same);
+  // the archive lists every article.
+  homepage = replaceRegion(homepage, 'posts', renderCards(posts.slice(0, latestCount)));
   homepage = replaceRegion(homepage, 'archive', renderArchive(posts));
   for (const { slug } of categories) {
     const articles = posts.filter(post => post.categorySlug === slug);

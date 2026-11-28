@@ -27,8 +27,6 @@
   const journalIndex = sections.findIndex(section => section.id === 'journal');
   const seriesIndex = sections.findIndex(section => section.id === 'series');
   const catalogHashes = new Set([...document.querySelectorAll('[data-catalog-link]')].map(link => link.hash));
-  const filterList = document.querySelector('.journal-toolbar > .filter-list');
-  const filterToolbar = filterList?.parentElement;
   const query = matchMedia('(max-width: 720px), (max-height: 520px) and (pointer: coarse)');
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   // The surfaces the strip turns in depth: panels and the loose headings and
@@ -108,9 +106,6 @@
   let reset = null;
   const risen = new Set();
   let layout = null;
-  let filterChanges = null;
-  let activeFilter = null;
-  let filterWidth = 0;
   const inertStates = new Map();
 
   function setInert(element, inert) {
@@ -212,7 +207,6 @@
     arc.flat = area * 0.1;
     for (const plate of plates) Object.assign(plate, pageBox(plate.element));
     watchBlocks();
-    syncFilters();
 
     // The fallback illustration shrinks into the scene's center, as in the strip.
     const figure = document.querySelector('#black-hole')?.getBoundingClientRect();
@@ -222,41 +216,6 @@
       root.style.setProperty('--fallback-shift-y', px(scene.top + scene.height / 2 - figure.top - figure.height / 2));
     }
   }
-
-  function updateFilterEdges() {
-    if (!active || !filterList) return;
-    const end = filterList.scrollWidth - filterList.clientWidth;
-    filterToolbar.classList.toggle('has-filter-left', filterList.scrollLeft > 1);
-    filterToolbar.classList.toggle('has-filter-right', filterList.scrollLeft < end - 1);
-  }
-
-  // Layout offsets ignore the panel's tilt. Scroll only this row so selecting
-  // or tabbing to a category cannot pull the vertical page away from its place.
-  function revealFilter(button) {
-    if (!active || !button || !filterList?.contains(button) || !filterList.clientWidth) return;
-    const inset = parseFloat(getComputedStyle(filterList).scrollPaddingLeft) || 0;
-    const left = button.offsetLeft;
-    const right = left + button.offsetWidth;
-    const start = filterList.scrollLeft;
-    const width = filterList.clientWidth;
-    const destination = left < start + inset ? left - inset : right > start + width - inset ? right - width + inset : start;
-    filterList.scrollTo({ left: clamp(destination, 0, filterList.scrollWidth - width), behavior: 'instant' });
-    updateFilterEdges();
-  }
-
-  function syncFilters() {
-    if (!active || !filterList) return;
-    const selected = filterList.querySelector('.filter-button[aria-pressed="true"]');
-    const width = filterList.clientWidth;
-    filterToolbar.style.setProperty('--filter-row-height', px(filterList.offsetHeight));
-    if (selected !== activeFilter || width !== filterWidth) revealFilter(selected);
-    activeFilter = selected;
-    filterWidth = width;
-    updateFilterEdges();
-  }
-
-  filterList?.addEventListener('scroll', updateFilterEdges, { passive: true });
-  filterList?.addEventListener('focusin', event => revealFilter(event.target.closest('.filter-button')));
 
   // Blocks join the rise once and leave it when they leave the page, as
   // search results replace their cards. A match inside another rises with it.
@@ -687,8 +646,8 @@
     if (!active) return;
     clearTimeout(settleTimer);
     if (animation && animation.kind !== 'hero') stopAnimation();
-    // The whole filter row, including its gaps, owns its horizontal gestures.
-    touch = event.touches.length === 1 && !event.target.closest?.('.chapter-progress, .journal-toolbar > .filter-list') && !interactive(event.target)
+    // The tape owns its own gestures.
+    touch = event.touches.length === 1 && !event.target.closest?.('.chapter-progress') && !interactive(event.target)
       ? { y: event.touches[0].clientY, scroll: window.scrollY, decided: false } : null;
   }, { passive: true });
   window.addEventListener('touchmove', event => {
@@ -849,11 +808,6 @@
     });
     layout = new ResizeObserver(() => { if (active) { measure(); queue(); } });
     layout.observe(document.body);
-    if (filterList) {
-      layout.observe(filterList);
-      filterChanges = new MutationObserver(syncFilters);
-      filterChanges.observe(filterList, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-pressed', 'hidden'] });
-    }
     measure();
     lastScroll = window.scrollY;
     if (!(window.location.hash && restoreHash())) update();
@@ -876,11 +830,6 @@
     reset?.disconnect();
     layout?.disconnect();
     reveal = rise = reset = layout = null;
-    filterChanges?.disconnect();
-    filterChanges = activeFilter = null;
-    filterWidth = 0;
-    filterToolbar?.classList.remove('has-filter-left', 'has-filter-right');
-    filterToolbar?.style.removeProperty('--filter-row-height');
     for (const element of risen) {
       element.classList.remove('is-vertical-reveal', 'is-vertical-shown');
       element.style.removeProperty('--vertical-reveal-delay');

@@ -81,6 +81,8 @@ await test('an empty blog builds usable pages and a valid empty feed without sam
     assert.equal((await read('sitemap.xml')).match(/<loc>/g)?.length, 1);
     assert.match(await read('robots.txt'), /Sitemap: https:\/\/gudu\.blog\/sitemap\.xml/);
     assert.match(await read('404.html'), /name="robots" content="noindex, follow"/);
+    // Its way back opens the catalog on the first category.
+    assert.match(await read('404.html'), /<a class="text-link" href="\/index\.html#catalog-minecraft">返回文章列表/);
     await buildBlog({ root, checkOnly: true });
   });
 });
@@ -122,6 +124,8 @@ await test('published routes, escaping, archive order, and feeds agree with the 
     assert.match(article, /data-toc-link href="#details"/);
     assert.match(article, /href="\.\/layout-preview\.html"/);
     assert.ok(article.includes('<a class="article-category" href="../index.html#catalog-minecraft">Minecraft</a>'));
+    // The back link returns to the article's own category in the catalog.
+    assert.match(article, /<a class="article-back" href="\.\.\/index\.html#catalog-minecraft">/);
     assert.ok(article.includes('<dt>子分类 <span aria-hidden="true">/ SUBCATEGORY</span></dt><dd>&lt;tag&gt;</dd>'));
     const schema = JSON.parse(article.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
     assert.equal(schema.headline, hostile);
@@ -527,7 +531,6 @@ function blogBrowser({ posts = browserPosts, url = 'https://gudu.blog/#journal' 
   const searchForm = element('form', 'post-search');
   const searchInput = element('input', 'search-input', searchForm);
   const clearSearch = element('button', 'clear-search', searchForm);
-  const filterList = element('div', 'filter-list', journal);
   const resultsCount = element('p', 'results-count', journal);
   const postsList = element('div', 'posts-list', journal);
   const welcome = element('div', '', postsList, 'journal-empty');
@@ -571,10 +574,8 @@ function blogBrowser({ posts = browserPosts, url = 'https://gudu.blog/#journal' 
     return event;
   };
   return {
-    window, document, history, scrolls, postsList, welcome, filterList, resultsCount, emptyState,
+    window, document, history, scrolls, postsList, welcome, resultsCount, emptyState,
     searchInput, clearSearch, resetFilters, links, counts, click,
-    filters: () => filterList.querySelectorAll('button[data-category]'),
-    selected: () => filterList.querySelectorAll('button[data-category]').filter(button => button.getAttribute('aria-pressed') === 'true').map(button => button.dataset.category),
     titles: () => postsList.querySelectorAll('.post-title a').map(link => link.textContent),
     input(value) {
       searchInput.value = value;
@@ -587,54 +588,40 @@ function blogBrowser({ posts = browserPosts, url = 'https://gudu.blog/#journal' 
   };
 }
 
-await test('all four category filters remain available with accurate counts, including an entirely empty blog', () => {
+await test('the latest articles have no filters, and the category panel still counts every published article', () => {
   for (const posts of [[], browserPosts]) {
     const page = blogBrowser({ posts });
-    assert.equal(page.filterList.hidden, false);
-    assert.deepEqual(page.filters().map(button => button.dataset.category), ['', ...expectedCategories.map(item => item.slug)]);
-    assert.deepEqual(page.filters().map(button => button.querySelector('.filter-label').textContent), ['全部', ...expectedCategories.map(item => item.name)]);
-    assert.deepEqual(page.selected(), ['']);
-    if (!posts.length) {
-      assert.equal(page.postsList.querySelector('.journal-empty'), page.welcome, 'the unfiltered empty site keeps its authored welcome');
-      assert.equal(page.emptyState.hidden, true);
-    }
-    for (const button of page.filters()) {
-      const count = button.dataset.category ? posts.filter(post => post.categorySlug === button.dataset.category).length : posts.length;
-      assert.equal(button.querySelector('.filter-count').textContent, String(count));
-      if (button.dataset.category) assert.equal(page.counts.get(button.dataset.category).textContent, String(count).padStart(2, '0'));
+    assert.equal(page.document.querySelector('#filter-list'), null);
+    for (const { slug } of expectedCategories) {
+      const count = posts.filter(post => post.categorySlug === slug).length;
+      assert.equal(page.counts.get(slug).textContent, String(count).padStart(2, '0'));
     }
   }
-  const empty = blogBrowser({ posts: [], url: 'https://gudu.blog/?category=daydreams#journal' });
-  assert.deepEqual(empty.selected(), ['daydreams']);
-  assert.equal(empty.postsList.children.length, 0, 'a selected empty category must not show the generic welcome');
-  assert.equal(empty.emptyState.hidden, false);
-  assert.match(empty.emptyState.textContent, /这个分类还没有文章/);
-  assert.match(empty.emptyState.textContent, /白日梦话/, 'the empty result names the selected category');
-  assert.match(empty.resultsCount.textContent, /共 0 篇文章/);
-  assert.equal(empty.emptyState.contains(empty.resetFilters), true);
-  assert.equal(empty.resetFilters.hidden, false);
-  empty.input('找不到的记录');
-  empty.click(empty.resetFilters);
-  assert.deepEqual(empty.selected(), ['']);
-  assert.equal(empty.searchInput.value, '');
-  assert.equal(empty.window.location.searchParams.has('category'), false);
-  assert.equal(empty.window.location.searchParams.has('q'), false);
-  assert.equal(empty.postsList.querySelector('.journal-empty'), empty.welcome, 'reset restores the same authored welcome node');
+  const empty = blogBrowser({ posts: [] });
+  assert.equal(empty.postsList.querySelector('.journal-empty'), empty.welcome, 'the empty site keeps its authored welcome');
   assert.equal(empty.emptyState.hidden, true);
-  empty.input('月亮');
+  empty.input('找不到的记录');
   assert.equal(empty.postsList.children.length, 0, 'an empty search must show its result state instead of the welcome');
   assert.equal(empty.emptyState.hidden, false);
   assert.match(empty.emptyState.textContent, /还没有找到这篇记录/);
   assert.match(empty.resultsCount.textContent, /共 0 篇文章/);
+  assert.equal(empty.emptyState.contains(empty.resetFilters), true);
+  empty.click(empty.resetFilters);
+  assert.equal(empty.searchInput.value, '');
+  assert.equal(empty.window.location.searchParams.has('q'), false);
+  assert.equal(empty.postsList.querySelector('.journal-empty'), empty.welcome, 'reset restores the same authored welcome node');
+  assert.equal(empty.emptyState.hidden, true);
+  empty.input('月亮');
+  assert.equal(empty.emptyState.hidden, false);
   empty.click(empty.clearSearch);
   assert.equal(empty.window.location.searchParams.has('q'), false);
   assert.equal(empty.postsList.querySelector('.journal-empty'), empty.welcome, 'clearing search restores the same authored welcome node');
   assert.equal(empty.emptyState.hidden, true);
 });
 
-await test('catalog columns leave journal query, filters and navigation to their respective controls', () => {
+await test('catalog columns leave the journal query and navigation to their own controls', () => {
   for (const options of [{}, { ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { button: 1 }, { target: '_blank' }]) {
-    const page = blogBrowser({ url: 'https://gudu.blog/?category=other&q=红石#series' });
+    const page = blogBrowser({ url: 'https://gudu.blog/?q=红石#series' });
     const link = page.links.get('minecraft');
     if (options.target) link.target = options.target;
     const { target: _target, ...eventOptions } = options;
@@ -643,81 +630,79 @@ await test('catalog columns leave journal query, filters and navigation to their
     assert.deepEqual(page.history, []);
     assert.equal(page.scrolls.length, 0);
     assert.equal(page.searchInput.value, '红石');
-    assert.deepEqual(page.selected(), ['other']);
-    assert.deepEqual(page.titles(), ['红石生活']);
+    assert.deepEqual(page.titles(), ['红石矿车', '红石生活']);
   }
 });
 
-await test('selecting a category with no articles stays selected and renders a real empty result', () => {
-  const page = blogBrowser();
-  page.click(page.filters().find(button => button.dataset.category === 'daydreams'));
-  assert.deepEqual(page.selected(), ['daydreams']);
-  assert.deepEqual(page.titles(), []);
-  assert.equal(page.emptyState.hidden, false);
-  assert.match(page.emptyState.textContent, /这个分类还没有文章/);
-  assert.match(page.resultsCount.textContent, /共 0 篇文章/);
-  assert.equal(new URL(page.history[0].url).searchParams.get('category'), 'daydreams');
-});
-
-await test('refreshing canonical or display-name category URLs restores the same filters and search', () => {
+// The latest articles once filtered by category (?category=…#journal). Such a
+// link now opens that category in the catalog, found by its slug or its name;
+// a search in it stays a search of the latest articles.
+await test('an old category link of the latest articles opens that category in the catalog', () => {
   for (const { name, slug } of expectedCategories) {
     for (const category of [slug, name]) {
       const url = new URL('https://gudu.blog/#journal');
       url.searchParams.set('category', category);
       const page = blogBrowser({ url: url.href });
-      assert.deepEqual(page.selected(), [slug]);
-      assert.deepEqual(page.titles(), browserPosts.filter(post => post.categorySlug === slug).map(post => post.title));
-      assert.deepEqual(page.history, [], 'restoring the URL must not add history');
+      assert.equal(page.window.location.hash, `#catalog-${slug}`, category);
+      assert.equal(page.window.location.searchParams.has('category'), false);
+      assert.deepEqual(page.history.map(entry => entry.method), ['replaceState'], 'the link is rewritten in place');
     }
   }
   const searched = blogBrowser({ url: 'https://gudu.blog/?category=神秘文案&q=月亮#journal' });
-  assert.deepEqual(searched.selected(), ['collected']);
+  assert.equal(searched.window.location.hash, '#journal');
+  assert.equal(searched.window.location.searchParams.has('category'), false);
   assert.equal(searched.searchInput.value, '月亮');
   assert.deepEqual(searched.titles(), ['月亮收集']);
+  const unknown = blogBrowser({ url: 'https://gudu.blog/?category=nowhere#journal' });
+  assert.equal(unknown.window.location.hash, '#journal');
+  assert.equal(unknown.window.location.searchParams.has('category'), false);
 });
 
-await test('popstate restores category and query together without writing another history entry', () => {
+await test('popstate restores the query without writing another history entry', () => {
   const page = blogBrowser();
-  page.click(page.filters().find(button => button.dataset.category === 'minecraft'));
   page.input('矿车');
+  assert.deepEqual(page.titles(), ['红石矿车']);
   const earlierUrl = page.window.location.href;
-  page.click(page.filters().find(button => button.dataset.category === 'other'));
   page.click(page.clearSearch);
-  assert.deepEqual(page.titles(), ['红石生活']);
+  assert.deepEqual(page.titles(), browserPosts.slice(0, 3).map(post => post.title), 'the latest three');
   const writes = page.history.length;
   page.popstate(earlierUrl);
-  assert.deepEqual(page.selected(), ['minecraft']);
   assert.equal(page.searchInput.value, '矿车');
   assert.deepEqual(page.titles(), ['红石矿车']);
   assert.equal(page.history.length, writes);
   page.popstate('https://gudu.blog/#journal');
-  assert.deepEqual(page.selected(), ['']);
   assert.equal(page.searchInput.value, '');
-  assert.deepEqual(page.titles(), browserPosts.map(post => post.title));
+  assert.deepEqual(page.titles(), browserPosts.slice(0, 3).map(post => post.title), 'the latest three');
   assert.equal(page.history.length, writes);
 });
 
-await test('search combines with category selection, coalesces typing history and keeps category totals stable', () => {
+await test('search coalesces typing history and keeps the category totals', () => {
   const page = blogBrowser();
-  page.click(page.filters().find(button => button.dataset.category === 'minecraft'));
   page.input('红石');
   page.input('红石 矿车');
   assert.deepEqual(page.titles(), ['红石矿车']);
-  assert.deepEqual(page.history.map(entry => entry.method), ['pushState', 'pushState', 'replaceState']);
-  assert.equal(page.window.location.searchParams.get('category'), 'minecraft');
+  assert.deepEqual(page.history.map(entry => entry.method), ['pushState', 'replaceState']);
   assert.equal(page.window.location.searchParams.get('q'), '红石 矿车');
   assert.equal(page.counts.get('minecraft').textContent, '02');
-  assert.equal(page.filters().find(button => button.dataset.category === 'minecraft').querySelector('.filter-count').textContent, '2');
-  page.click(page.clearSearch);
-  assert.deepEqual(page.selected(), ['minecraft']);
-  assert.deepEqual(page.titles(), ['红石矿车', '浮岛建筑']);
-  page.click(page.filters().find(button => button.dataset.category === 'collected'));
-  page.input('红石');
-  assert.deepEqual(page.selected(), ['collected']);
+  page.input('不存在的记录');
   assert.deepEqual(page.titles(), []);
   assert.equal(page.emptyState.hidden, false);
   page.click(page.resetFilters);
-  assert.deepEqual(page.selected(), ['']);
   assert.equal(page.searchInput.value, '');
-  assert.deepEqual(page.titles(), browserPosts.map(post => post.title));
+  assert.deepEqual(page.titles(), browserPosts.slice(0, 3).map(post => post.title), 'the latest three');
+});
+
+// Browsing, the latest articles show the newest three, without a button for
+// more (the archive and the catalog list every article). A search lists
+// every match, a page at a time.
+await test('the latest articles show the newest three while a search lists every match', () => {
+  const page = blogBrowser();
+  const loadMore = page.document.querySelector('#load-more');
+  assert.deepEqual(page.titles(), browserPosts.slice(0, 3).map(post => post.title));
+  assert.equal(page.resultsCount.textContent, '共 4 篇文章，显示最新 3 篇');
+  assert.equal(loadMore.hidden, true);
+  page.input('记录');
+  assert.deepEqual(page.titles(), browserPosts.map(post => post.title), 'a search shows every match');
+  assert.equal(page.resultsCount.textContent, '共 4 篇文章');
+  assert.equal(loadMore.hidden, true);
 });

@@ -319,14 +319,6 @@ html.has-chapters:not(.has-vertical-chapters) .home-page .journal-empty { min-he
 .home-page .chapter-section .post-title a:is(:hover, :focus-visible),
 .home-page .chapter-section .archive-item a:is(:hover, :focus-visible),
 .home-page .chapter-section .archive-year li a:is(:hover, :focus-visible) { color: var(--chapter-signal); }
-/* Filters read like the bottom stations: white when selected, marked by a short orange rule. */
-.home-page .chapter-section .filter-list { gap: 4px 24px; }
-.home-page .chapter-section .filter-button { position: relative; padding: 8px 0; border: 0; color: light-dark(#485157, #8f989f); transition: color 180ms ease; }
-.home-page .chapter-section .filter-button::after { content: ""; position: absolute; left: 0; bottom: 3px; width: 14px; height: 2px; background: var(--chapter-signal); opacity: 0; transform: scaleX(0.3); transform-origin: left; transition: opacity 180ms ease, transform 200ms ease; }
-.home-page .chapter-section .filter-button:hover { color: var(--chapter-text); }
-.home-page .chapter-section .filter-button[aria-pressed="true"] { color: var(--chapter-text); background: none; }
-.home-page .chapter-section .filter-button[aria-pressed="true"]::after { opacity: 1; transform: none; }
-.home-page .chapter-section .filter-button[aria-pressed="true"] .filter-count { color: var(--chapter-signal); opacity: 1; }
 .home-page .journal-sidebar { padding: 0; border: 0; display: flex; flex-direction: column; gap: 16px; }
 .home-page .journal-sidebar .chapter-panel { display: flex; flex: 1; flex-direction: column; align-items: flex-start; padding: 27px; }
 .home-page .journal-sidebar .chapter-panel > .text-link { margin-top: auto; }
@@ -1088,20 +1080,6 @@ html.has-chapters:is(.is-chapter-entering, .is-chapter-leaving) .home-page .chap
   /* Full-width and half-width faces meet different parts of the arc. */
   .home-page .journal-layout { grid-template-columns: 1fr; gap: 32px 16px; }
   .home-page .journal-main { padding: 24px 17px; }
-  /* One swipeable filter row. Buttons cover it edge to edge, without gaps or
-     padding, because chapters.js leaves gestures that start on buttons native. */
-  .home-page .chapter-section .filter-list {
-    flex: 1 1 100%;
-    flex-wrap: nowrap;
-    gap: 0;
-    margin: 0 0 4px;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
-    mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
-  }
-  .home-page .chapter-section .filter-list::-webkit-scrollbar { display: none; }
-  .home-page .chapter-section .filter-button { flex: none; padding-inline: 0 22px; }
   .home-page .journal-empty { min-height: 340px; padding-inline: 8px; }
   .home-page .journal-sidebar { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .home-page .journal-sidebar .chapter-panel { padding: 20px; }

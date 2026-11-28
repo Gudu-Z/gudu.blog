@@ -39,12 +39,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 .post-search input::-webkit-search-cancel-button { display: none; }
 .clear-search, .search-submit { border: 0; background: none; padding: 8px 2px; font-size: 11px; white-space: nowrap; color: var(--muted); }
 .search-submit { color: var(--paper); }
-.journal-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
-.filter-list { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 20px; }
-.filter-button { background: none; border: 1px solid transparent; padding: 8px 12px; font-size: 12px; color: var(--muted); }
-.filter-button[aria-pressed="true"] { background: light-dark(#f0644611, #f0644611); border-color: light-dark(#f0644633, #f0644633); color: light-dark(#c0401f, #fa967e); }
-.filter-button:hover { color: var(--paper); }
-.filter-count { font: 10px "Consolas", monospace; margin-left: 7px; opacity: 0.7; }
+/* The latest articles have no filters (js/blog.js); the count keeps the
+   right side of the row they once shared. */
+.journal-toolbar { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 12px; }
 .results-count { margin: 0 0 16px; font-size: 11px; color: var(--muted); }
 .journal-empty { border-block: 1px solid var(--line); min-height: 430px; padding: 50px 24px 58px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; background: radial-gradient(ellipse at 50% 25%, light-dark(#26313e05, #afbdcd05), transparent 60%); }
 .empty-orbit { position: relative; display: block; width: 92px; height: 92px; border: 1px solid light-dark(#23303d2a, #b0c0d12a); border-radius: 50%; margin-bottom: 34px; }
@@ -706,8 +703,6 @@ html:not(.has-article-script) .article-toc :is(.toc-cursor, .toc-readout) { disp
   .post-summary { font-size: 12px; }
   .post-card-footer { gap: 12px; }
   .post-tags { font-size: 9px; gap: 8px; }
-  .filter-list { gap: 4px; margin-bottom: 0; }
-  .filter-button { padding: 8px 9px; }
   .journal-toolbar { margin-bottom: 16px; }
   .journal-toolbar:has(> [hidden]):not(:has(> :not([hidden]))) { margin-bottom: 0; }
   .results-count { margin: 0; }

@@ -45,7 +45,6 @@
   const searchForm = document.querySelector('#post-search');
   const searchInput = document.querySelector('#search-input');
   const clearSearch = document.querySelector('#clear-search');
-  const filterList = document.querySelector('#filter-list');
   const resultsCount = document.querySelector('#results-count');
   const emptyState = document.querySelector('#empty-state');
   const resetFilters = document.querySelector('#reset-filters');
@@ -56,10 +55,9 @@
 
   const posts = window.BLOG_POSTS.filter(post => post && typeof post.title === 'string');
   const welcomePanel = posts.length ? null : postsList.querySelector('.journal-empty');
-  if (!searchForm || !searchInput || !filterList) return;
+  if (!searchForm || !searchInput) return;
 
   searchForm.hidden = false;
-  filterList.hidden = false;
   if (resultsCount) resultsCount.hidden = false;
 
   const searchToggle = searchForm.querySelector('.header-search-toggle');
@@ -113,6 +111,11 @@
     setSearchExpanded(false);
   }
 
+  // The latest articles show the newest three (scripts/build-blog.mjs writes
+  // the same three for a page without scripts), with no category filters:
+  // the catalog lists each category's articles. A search lists every match,
+  // six at a time.
+  const latestCount = 3;
   const pageSize = 6;
   // The generated catalog keeps empty categories selectable and gives links a
   // stable URL even when their displayed names change.
@@ -135,7 +138,7 @@
     text: [post.title, post.summary || post.excerpt, post.category, ...(Array.isArray(post.tags) ? post.tags : []), post.searchText]
       .filter(Boolean).join(' ').normalize('NFKC').toLocaleLowerCase('zh-CN'),
   }));
-  const state = { query: '', category: '', limit: pageSize };
+  const state = { query: '', limit: pageSize };
   let searchSession = false;
   let displayedCount = 0;
 
@@ -198,38 +201,15 @@
     return card;
   }
 
-  function createFilters() {
-    const fragment = document.createDocumentFragment();
-    for (const category of ['', ...categoryNames.keys()]) {
-      const button = createElement('button', 'filter-button');
-      button.type = 'button';
-      button.dataset.category = category;
-      button.setAttribute('aria-controls', 'posts-list');
-      button.setAttribute('aria-pressed', 'false');
-      const count = category ? categoryCounts.get(category) : posts.length;
-      button.append(
-        createElement('span', 'filter-label', categoryNames.get(category) || '全部'),
-        createElement('span', 'filter-count', String(count)),
-      );
-      fragment.append(button);
-    }
-    filterList.replaceChildren(fragment);
-  }
-
   function matchingPosts() {
     const terms = state.query.normalize('NFKC').toLocaleLowerCase('zh-CN').split(/\s+/).filter(Boolean);
-    return searchablePosts.filter(({ post, text }) => (
-      (!state.category || postCategories.get(post) === state.category) && terms.every(term => text.includes(term))
-    )).map(({ post }) => post);
+    return searchablePosts.filter(({ text }) => terms.every(term => text.includes(term))).map(({ post }) => post);
   }
 
   function render(append = false) {
-    for (const button of filterList.querySelectorAll('button[data-category]')) {
-      button.setAttribute('aria-pressed', String(button.dataset.category === state.category));
-    }
-    // Keep the authored welcome only for the unfiltered empty site. A chosen
-    // category or query still needs an honest empty result with a reset action.
-    if (!posts.length && !state.category && !state.query) {
+    // Keep the authored welcome only for the empty site with no search. A
+    // query still needs an honest empty result with a reset action.
+    if (!posts.length && !state.query) {
       if (welcomePanel && !postsList.contains(welcomePanel)) postsList.replaceChildren(welcomePanel);
       if (clearSearch) clearSearch.hidden = searchInput.value.length === 0;
       if (resultsCount) resultsCount.textContent = '暂无已发布的文章';
@@ -238,33 +218,25 @@
       return;
     }
     const matches = matchingPosts();
+    const limit = state.query ? state.limit : latestCount;
     const start = append ? displayedCount : 0;
-    const visiblePosts = matches.slice(start, state.limit);
+    const visiblePosts = matches.slice(start, limit);
     const fragment = document.createDocumentFragment();
     for (const [index, post] of visiblePosts.entries()) fragment.append(createPostCard(post, start + index));
     if (append) postsList.append(fragment);
     else postsList.replaceChildren(fragment);
-    displayedCount = Math.min(state.limit, matches.length);
+    displayedCount = Math.min(limit, matches.length);
 
+    // Only a search can come up empty; the page's own words say so.
     if (emptyState) emptyState.hidden = matches.length > 0;
-    if (emptyState && !matches.length) {
-      const title = emptyState.querySelector('h3');
-      const description = emptyState.querySelector('p');
-      const emptyCategory = state.category && !state.query;
-      const categoryName = categoryNames.get(state.category);
-      if (title) title.textContent = emptyCategory ? '这个分类还没有文章' : '还没有找到这篇记录';
-      if (description) description.textContent = emptyCategory
-        ? `“${categoryName}”暂无已发布的文章，可以先看看全部文章。`
-        : `${categoryName ? `在“${categoryName}”中` : ''}试试其他关键词，或者看看全部文章。`;
-    }
     if (clearSearch) clearSearch.hidden = searchInput.value.length === 0;
     if (resultsCount) {
-      resultsCount.textContent = matches.length > displayedCount
-        ? `共 ${matches.length} 篇文章，已显示 ${displayedCount} 篇`
-        : `共 ${matches.length} 篇文章`;
+      resultsCount.textContent = matches.length <= displayedCount ? `共 ${matches.length} 篇文章`
+        : state.query ? `共 ${matches.length} 篇文章，已显示 ${displayedCount} 篇`
+          : `共 ${matches.length} 篇文章，显示最新 ${displayedCount} 篇`;
     }
     if (loadMore) {
-      loadMore.hidden = displayedCount >= matches.length;
+      loadMore.hidden = !state.query || displayedCount >= matches.length;
       loadMore.textContent = `再看 ${Math.min(pageSize, matches.length - displayedCount)} 篇`;
     }
   }
@@ -273,8 +245,6 @@
     const url = new URL(window.location.href);
     if (state.query) url.searchParams.set('q', state.query);
     else url.searchParams.delete('q');
-    if (state.category) url.searchParams.set('category', state.category);
-    else url.searchParams.delete('category');
     if (url.href === window.location.href) return false;
     // History can be unavailable in a sandboxed embed; filtering still works there.
     try {
@@ -284,21 +254,31 @@
   }
 
   function restoreFromUrl() {
-    const params = new URL(window.location.href).searchParams;
-    state.query = (params.get('q') || '').trim();
-    const requestedCategory = params.get('category') || '';
-    state.category = categoryNames.has(requestedCategory) ? requestedCategory
-      : categories.find(category => category.name === requestedCategory)?.slug
-        || postCategories.get(posts.find(post => post.category === requestedCategory || post.categorySlug === requestedCategory)) || '';
+    state.query = (new URL(window.location.href).searchParams.get('q') || '').trim();
     state.limit = pageSize;
     searchSession = false;
     searchInput.value = state.query;
     render();
   }
 
+  // An older link to one category of the latest articles (?category=…#journal)
+  // opens that category in the catalog instead, which lists its articles.
+  // This runs before js/chapters.js reads the hash. A search in the same link
+  // stays on the latest articles, as a search.
+  function openOldCategoryLink() {
+    const url = new URL(window.location.href);
+    const requested = url.searchParams.get('category');
+    if (requested === null) return;
+    url.searchParams.delete('category');
+    const slug = categoryNames.has(requested) ? requested
+      : categories.find(category => category.name === requested)?.slug
+        || postCategories.get(posts.find(post => post.category === requested || post.categorySlug === requested));
+    if (slug && !url.searchParams.get('q')) url.hash = `catalog-${slug}`;
+    try { window.history.replaceState(null, '', url.href); } catch { /* The page still opens on its hash. */ }
+  }
+
   function resetAll() {
     state.query = '';
-    state.category = '';
     state.limit = pageSize;
     searchSession = false;
     searchInput.value = '';
@@ -332,15 +312,6 @@
     render();
     searchInput.focus();
   });
-  filterList.addEventListener('click', event => {
-    const button = event.target.closest('button[data-category]');
-    if (!button || !filterList.contains(button)) return;
-    state.category = button.dataset.category;
-    state.limit = pageSize;
-    searchSession = false;
-    updateUrl('push');
-    render();
-  });
   resetFilters?.addEventListener('click', resetAll);
   loadMore?.addEventListener('click', () => {
     const firstNewIndex = displayedCount;
@@ -353,6 +324,6 @@
   });
   window.addEventListener('popstate', restoreFromUrl);
 
-  createFilters();
+  openOldCategoryLink();
   restoreFromUrl();
 })();
