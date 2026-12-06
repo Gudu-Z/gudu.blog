@@ -14,7 +14,12 @@ const server = createServer(async (request, response) => {
   }
   try {
     const url = new URL(request.url, 'http://localhost');
-    const pathname = decodeURIComponent(url.pathname);
+    let pathname = decodeURIComponent(url.pathname);
+    if (pathname === '/write') {
+      response.writeHead(308, { Location: '/write/' + url.search }).end();
+      return;
+    }
+    if (pathname === '/write/') pathname = '/write/index.html';
     const preview = pathname.match(/^\/preview\/minecraft\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/);
     if (preview) {
       try {
@@ -35,6 +40,11 @@ const server = createServer(async (request, response) => {
     const extension = extname(file).toLowerCase();
     let contentType = types[extension];
     if (parts[0] === 'js' && extension === '.mjs') contentType = types['.js'];
+    if (parts[0] === 'write') {
+      if (extension === '.mjs') contentType = types['.js'];
+      if (extension === '.json' || extension === '.webmanifest') contentType = extension === '.json' ? 'application/json' : 'application/manifest+json';
+    }
+    if (relativePath.replaceAll('\\', '/') === 'content/categories.json') contentType = 'application/json';
     if (parts[0] === 'assets' && parts[1] === 'minecraft') contentType ??= sceneTypes[extension];
     if (parts[0] === 'assets' && parts[1] === 'minecraft' && parts[2] === 'resource-packs' && extension === '.zip') contentType = 'application/zip';
     if (!contentType) throw new Error('Not found');

@@ -1,0 +1,408 @@
+import { newDraft, listDrafts, getDraft, saveDraft, validArticlePath, validAttachmentPath } from './storage.mjs';
+import { readArticle, createArticle, updateArticle } from './format.mjs';
+import { exportDraft, importDraft } from './archive.mjs';
+import { parseMarkdown } from './vendor/markdown.mjs';
+import { prepareOffline, showPreview, cacheScene, isSceneCached } from './offline.mjs';
+import { publishArticle, readArticle as readRemote, acceptRemoteVersion, GitHubConflict } from './github.mjs';
+import { node, notify, open, input, choose, row, action } from './dialogs.mjs';
+import { sceneIds, categories as catalog } from './resources.mjs';
+
+const $ = id => document.getElementById(id);
+const editor = $('body'), titleBox = $('title');
+const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const icons = {
+  sidebar: 'M3 4h18v16H3z M9 4v16', file: 'M5 3h9l5 5v13H5z M14 3v6h5',
+  branch: 'M6 7v10 M6 13q11 0 11-7 M6 3a2 2 0 1 0 .01 0 M6 17a2 2 0 1 0 .01 0 M17 2a2 2 0 1 0 .01 0',
+  plus: 'M12 5v14 M5 12h14', folder: 'M3 7V5h7l2 2h9v12H3z',
+  download: 'M12 3v12 M7 10l5 5 5-5 M4 16v4h16v-4',
+  tune: 'M3 7h8m5 0h5M3 17h3m5 0h10 M11 4v6m-5 4v6',
+  code: 'm8 6-6 6 6 6m8-12 6 6-6 6', image: 'M3 4h18v16H3z M3 17l6-6 4 4 3-3 5 5 M15 8h1',
+  cube: 'm12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5m-9 5v10', close: 'm5 5 14 14M19 5 5 19'
+};
+for (const el of document.querySelectorAll('[data-icon]')) {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns,'svg'), path = document.createElementNS(ns,'path');
+  svg.setAttribute('viewBox','0 0 24 24'); svg.setAttribute('aria-hidden','true');
+  path.setAttribute('d',icons[el.dataset.icon]); svg.append(path); el.prepend(svg);
+}
+function run(fn) { return async event => { try { await fn(event); } catch (err) { notify(err.message); } }; }
+const day = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0,10);
+const time = stamp => new Date(stamp).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
+const localKey = 'gudu-writer-current';
+const currentId = () => { try { return localStorage.getItem(localKey); } catch { return null; } };
+let draft, fields, dirty = 0, saved = 0, saving, saveTimer, previewTimer, composing = false;
+const categories = catalog.map(c => c.name);
+const narrow = matchMedia('(max-width:720px)'), drawer = matchMedia('(max-width:960px)');
+// Keep the insertion tools above the iOS keyboard as Safari changes its visual viewport.
+function keyboardSize() {
+  const view = window.visualViewport;
+  if (view && view.scale === 1) document.body.style.height = view.height + 'px';
+}
+window.visualViewport?.addEventListener('resize',keyboardSize);
+keyboardSize();
+function mode(value) {
+  if (narrow.matches && value === 'split') value = 'edit';
+  document.body.dataset.mode = value;
+  for (const b of document.querySelectorAll('button[data-mode]')) b.setAttribute('aria-pressed',String(b.dataset.mode === value));
+  if (draft && value !== 'edit') renderPreview();
+}
+narrow.addEventListener('change', () => mode(narrow.matches ? 'edit' : 'split'));
+for (const b of document.querySelectorAll('button[data-mode]')) b.onclick = () => mode(b.dataset.mode);
+function library(show) {
+  document.body.classList.toggle('library-open', drawer.matches && show);
+  document.body.classList.toggle('hide-library', !drawer.matches && !show);
+  $('library-toggle').setAttribute('aria-expanded',String(show));
+}
+$('library-toggle').onclick = () => library($('library-toggle').getAttribute('aria-expanded') !== 'true');
+$('scrim').onclick = () => library(false);
+drawer.addEventListener('change', () => library(!drawer.matches));
+library(!drawer.matches); mode(narrow.matches ? 'edit' : 'split');
+function network() { $('net').textContent = navigator.onLine ? '在线' : '离线写作'; }
+window.addEventListener('online',network); window.addEventListener('offline',network); network();
+
+function fresh() {
+  const item = newDraft();
+  const slug = 'note-' + day() + '-' + item.id.slice(0,5);
+  item.source = createArticle({title:'',slug,date:day(),category:'Minecraft',draft:false},'');
+  item.path = 'content/posts/' + slug + '.md';
+  return item;
+}
+function snapshot() {
+  return {...draft, title:titleBox.value, source:updateArticle(draft.source,{title:titleBox.value},editor.value)};
+}
+function viewHeader() {
+  $('crumb-title').textContent = titleBox.value.trim() || '未命名文章';
+  $('byline').textContent = [fields.category, fields.date].filter(Boolean).join('   /   ');
+  $('word-count').textContent = editor.value.replace(/\s/g,'').length.toLocaleString() + ' 字';
+}
+function renderPreview() {
+  clearTimeout(previewTimer);
+  if (!draft || document.body.dataset.mode === 'edit') return;
+  const err = $('preview-error');
+  try {
+    const content = editor.value.trim() ? parseMarkdown(snapshot().source, draft.path).html : '';
+    showPreview($('preview'), {html:content,title:titleBox.value || '未命名文章',attachments:draft.attachments});
+    err.hidden = true;
+  } catch (e) { err.textContent = e.message; err.hidden = false; }
+}
+function changed() {
+  dirty++; viewHeader();
+  $('saved').textContent = '正在保存…';
+  clearTimeout(saveTimer); saveTimer = setTimeout(run(flush),350);
+  clearTimeout(previewTimer); if (!composing) previewTimer = setTimeout(renderPreview,220);
+}
+async function list() {
+  const entries = await listDrafts();
+  $('draft-count').textContent = String(entries.length);
+  const nodes = entries.map(item => {
+    const b = node('button',null,'draft');
+    b.setAttribute('aria-current',String(item.id === draft?.id));
+    b.append(node('strong',item.title || '未命名文章'),node('small',new Date(item.updatedAt).toLocaleDateString('zh-CN')+' · '+time(item.updatedAt)));
+    b.onclick = run(async () => { await flush(); const next = await getDraft(item.id); if (next) await activate(next); });
+    return b;
+  });
+  $('draft-list').replaceChildren(...nodes);
+}
+async function flush() {
+  clearTimeout(saveTimer);
+  if (saving) { await saving; return dirty !== saved ? flush() : undefined; }
+  if (!draft || dirty === saved) return;
+  saving = (async () => {
+    while (dirty !== saved) {
+      const version = dirty, item = snapshot();
+      try {
+        const result = await saveDraft(item);
+        draft.revision = result.revision; draft.updatedAt = result.updatedAt;
+        saved = version;
+      } catch (err) {
+        $('saved').textContent = '尚未保存 · 可导出草稿包';
+        if (err.code !== 'CONFLICT') throw err;
+        const copy = newDraft(item.source,item.path);
+        draft = {...draft,id:copy.id,revision:0,publish:null};
+        notify('另一窗口已修改这篇文章。当前内容将另存为本机副本。');
+      }
+    }
+    try { localStorage.setItem(localKey,draft.id); } catch {}
+    $('saved').textContent = '已保存到此设备 · '+time(draft.updatedAt);
+    await list();
+  })();
+  try { await saving; } finally { saving = null; }
+}
+async function activate(item) {
+  const parsed = readArticle(item.source);
+  draft = item; fields = parsed.fields;
+  editor.value = parsed.body; titleBox.value = fields.title ?? '';
+  dirty = item.revision ? 0 : 1; saved = 0;
+  if (drawer.matches) library(false);
+  viewHeader(); renderPreview();
+  if (dirty) await flush();
+  else {
+    $('saved').textContent = '已保存到此设备 · '+time(item.updatedAt);
+    try { localStorage.setItem(localKey,draft.id); } catch {}
+    await list();
+  }
+}
+editor.oninput = titleBox.oninput = changed;
+for (const box of [editor,titleBox]) {
+  box.addEventListener('compositionstart',() => { composing = true; clearTimeout(previewTimer); });
+  box.addEventListener('compositionend',() => { composing = false; changed(); });
+}
+document.addEventListener('visibilitychange',() => { if (document.hidden) run(flush)(); });
+window.addEventListener('pagehide',run(flush));
+$('new').onclick = run(async () => { await flush(); await activate(fresh()); mode(narrow.matches?'edit':'split'); titleBox.focus(); });
+function insert(text, selectText = '') {
+  const start = editor.selectionStart, end = editor.selectionEnd;
+  editor.setRangeText(text,start,end,'end');
+  if (selectText) { const pos = start+text.indexOf(selectText); editor.setSelectionRange(pos,pos+selectText.length); }
+  mode(document.body.dataset.mode === 'preview'?'edit':document.body.dataset.mode); editor.focus(); changed();
+}
+const selection = () => editor.value.slice(editor.selectionStart,editor.selectionEnd);
+$('bold').onclick = () => { const s = selection() || '加粗文字'; insert('**'+s+'**',s); };
+$('heading').onclick = () => { const s = selection() || '小标题'; insert('\n\n## '+s+'\n',s); };
+const fence = String.fromCharCode(96).repeat(3);
+$('code').onclick = () => { const s = selection() || '代码'; insert('\n\n'+fence+'\n'+s+'\n'+fence+'\n',s); };
+document.addEventListener('keydown',event => {
+  if (event.isComposing || !(event.ctrlKey || event.metaKey)) return;
+  if (event.key.toLowerCase()==='s') { event.preventDefault(); run(flush)(); }
+  if (event.key.toLowerCase()==='b' && document.activeElement===editor) { event.preventDefault(); $('bold').click(); }
+});
+
+function slugOf() { return fields.slug ?? draft.path.split('/').pop().replace(/\.(md|markdown)$/i,'').toLowerCase(); }
+function details() {
+  const panel = open('文章信息');
+  const slug = input('文章网址',slugOf()), date = input('日期',fields.date,'date');
+  const names = [...new Set([...categories,fields.category].filter(Boolean))];
+  const cat = choose('分类',names.map(c=>[c,c]),fields.category);
+  const sub = input('子分类',fields.subcategory), tags = input('标签（用逗号分隔）',(fields.tags ?? []).join('，'));
+  const excerpt = input('文章摘要',fields.excerpt ?? fields.summary);
+  const hidden = input('作为仓库草稿（合并后暂不公开）',fields.draft===true,'checkbox');
+  panel.append(slug.field,row(date,cat),row(sub,tags),excerpt.field,hidden.field,action('保存文章信息',async () => {
+    const id = slug.control.value.trim();
+    if (!ID.test(id)) throw Error('文章网址请使用小写英文、数字和连字符。');
+    if (!date.control.value) throw Error('请选择文章日期。');
+    const namedPath = 'content/posts/'+id+'.md';
+    if (id !== slugOf() && !draft.publish?.branch && !draft.baseSha && !draft.attachments.length && draft.path === 'content/posts/'+slugOf()+'.md') draft.path = namedPath;
+    const updates = {slug:id,date:date.control.value,category:cat.control.value,subcategory:sub.control.value.trim()||undefined,
+      tags:tags.control.value.split(/[,，]/).map(t=>t.trim()).filter(Boolean),excerpt:excerpt.control.value.trim()||undefined,draft:hidden.control.checked};
+    draft.source = updateArticle(snapshot().source,updates,editor.value);
+    fields = readArticle(draft.source).fields; changed(); await flush(); return true;
+  },true));
+}
+$('details').onclick = run(details);
+function safeName(name) { return name.normalize('NFC').replace(/[\\/<>:"|?*#%\x00-\x1f]/g,'-').replace(/^\.+/,'').trim(); }
+$('picture').onclick = () => $('image-input').click();
+$('image-input').onchange = run(async event => {
+  const files = [...event.target.files]; event.target.value = '';
+  if (!ID.test(slugOf())) throw Error('请先在文章信息中设置有效的文章网址。');
+  const lines = [];
+  for (const file of files) {
+    const name = safeName(file.name);
+    const path = 'assets/posts/'+slugOf()+'/'+crypto.randomUUID().slice(0,8)+'-'+name;
+    if (!validAttachmentPath(path)) throw Error('请选择 PNG、JPEG、GIF、WebP 或 AVIF 图片。');
+    lines.push({file,path,name});
+  }
+  draft.attachments = [...draft.attachments,...lines.map(({file,path}) => ({path,blob:file}))];
+  insert('\n\n'+lines.map(({path,name})=>'!['+name.replace(/[\[\]\\]/g,'')+'](/'+path.split('/').map(encodeURIComponent).join('/')+')').join('\n\n')+'\n');
+  await flush();
+});
+
+function scenes() {
+  const panel = open('插入红石回放');
+  const localIds = draft.attachments.filter(a=>a.path.endsWith('/scene.json')).map(a=>a.path.split('/')[2]);
+  const ids = [...new Set([...sceneIds,...localIds])];
+  const scene = input('场景 ID',ids[0] ?? '');
+  const choices = node('datalist'); choices.id = 'scene-choices';
+  for (const id of ids) choices.append(new Option(id,id));
+  scene.control.setAttribute('list',choices.id);
+  const bookmark = input('书签（选填）');
+  const speed = input('速度',20,'number'); speed.control.step = 'any'; speed.control.min = '0';
+  const unit = choose('单位',[['gt/s','游戏刻 / 秒'],['s/gt','秒 / 游戏刻'],['x','倍速'],['event/s','事件 / 秒'],['phase/s','阶段 / 秒']],'gt/s');
+  const level = choose('默认粒度',[['phase','阶段'],['event','事件'],['tick','游戏刻']],'phase');
+  const loop = input('循环播放',false,'checkbox'), auto = input('自动播放',false,'checkbox');
+  const caption = input('图注（选填）');
+  const progress = node('p',''); progress.setAttribute('role','status');
+  async function cacheStatus() {
+    const id = scene.control.value.trim();
+    if (!ID.test(id)) { progress.textContent = ''; return; }
+    const ready = await isSceneCached(id,draft.attachments);
+    if (id === scene.control.value.trim()) progress.textContent = ready ? '此场景可离线试播。' : '完整离线试播需要先下载场景和共享材质。';
+  }
+  scene.control.addEventListener('change',run(cacheStatus));
+  const download = action('下载供离线预览',async () => {
+    await prepareOffline();
+    await cacheScene(scene.control.value.trim(),draft.attachments,message=>{progress.textContent=message;});
+    await cacheStatus(); renderPreview();
+  });
+  const upload = input('导入录像文件（scene.json 及配套文件）','','file');
+  upload.control.multiple = true;
+  upload.control.onchange = run(async () => {
+    const id = scene.control.value.trim();
+    if (!ID.test(id)) throw Error('先填写新场景的英文 ID。');
+    const files = [...upload.control.files];
+    const json = files.find(f=>f.name==='scene.json');
+    if (!json) throw Error('请选择名为 scene.json 的录像文件。');
+    const {validateScene} = await import('../js/mc-replay.mjs');
+    const parsed = validateScene(JSON.parse(await json.text()));
+    // The iOS file picker returns basenames. Rebuild referenced asset paths from the recording.
+    const references = [...new Set([parsed.poster,parsed.schematic,...Object.values(parsed.bookmarks??{}).map(b=>b.poster)].filter(Boolean))];
+    const assets = [{path:'assets/minecraft/'+id+'/scene.json',blob:json}];
+    for (const ref of references) {
+      const matches = files.filter(f=>f.name===ref.split('/').at(-1));
+      if (matches.length!==1) throw Error('请同时选择场景引用的文件：'+ref);
+      if (references.some(other=>other!==ref && other.split('/').at(-1)===ref.split('/').at(-1))) throw Error('配套文件存在同名文件，请先给它们使用不同文件名并更新录像引用。');
+      assets.push({path:'assets/minecraft/'+id+'/'+ref,blob:matches[0]});
+    }
+    if (assets.some(a=>!validAttachmentPath(a.path))) throw Error('录像包含不支持的文件路径。');
+    draft.attachments = [...draft.attachments.filter(a=>!a.path.startsWith('assets/minecraft/'+id+'/')),...assets];
+    changed(); await flush(); progress.textContent = '录像已保存在本机。下载共享材质后可离线试播。';
+  });
+  panel.append(scene.field,choices,bookmark.field,row(speed,unit),level.field,row(loop,auto),caption.field,upload.field,download,progress,
+    action('插入正文',() => {
+      const id = scene.control.value.trim(), mark = bookmark.control.value.trim();
+      if (!ID.test(id) || (mark && !ID.test(mark))) throw Error('场景和书签 ID 请使用小写英文、数字和连字符。');
+      if (!(speed.control.valueAsNumber > 0) || !Number.isFinite(speed.control.valueAsNumber)) throw Error('速度需要大于零。');
+      const lines = ['scene: '+id,'granularity: '+level.control.value,'speed: '+speed.control.valueAsNumber,'speed-unit: '+unit.control.value];
+      if (mark) lines.push('bookmark: '+mark);
+      if (loop.control.checked) lines.push('loop: true');
+      if (auto.control.checked) lines.push('autoplay: true');
+      if (caption.control.value.trim()) lines.push('caption: '+JSON.stringify(caption.control.value.trim()));
+      insert('\n\n'+fence+'mc-scene\n'+lines.join('\n')+'\n'+fence+'\n');
+      return true;
+    },true));
+  run(cacheStatus)();
+}
+$('scene').onclick = run(scenes);
+
+$('import').onclick = () => $('file-input').click();
+$('file-input').onchange = run(async event => {
+  const file = event.target.files[0]; event.target.value='';
+  if (!file) return;
+  await flush();
+  if (/\.zip$/i.test(file.name)) { await activate(await importDraft(file)); return; }
+  const path = 'content/posts/'+file.name;
+  if (!validArticlePath(path)) throw Error('请选择 Markdown 文件或导出的草稿 ZIP。');
+  let source = await file.text();
+  if (!/^\uFEFF?---[ \t]*\r?\n/.test(source)) {
+    const seed = fresh();
+    source = createArticle({...readArticle(seed.source).fields,title:file.name.replace(/\.(?:md|markdown)$/i,'')},source);
+  }
+  await activate(newDraft(source,path));
+});
+$('backup').onclick = run(async () => {
+  const item = snapshot(), panel = open('导出草稿包');
+  panel.append(node('p','包含文章源文件和本地附件，可以保存到「文件」或在另一台设备导入。'));
+  const url = URL.createObjectURL(await exportDraft(item));
+  const link = node('a','下载草稿包'); link.href=url; link.download=(slugOf()||'article')+'.zip';
+  panel.append(link);
+  $('sheet').addEventListener('close',()=>setTimeout(()=>URL.revokeObjectURL(url),2000),{once:true});
+});
+$('remote').onclick = run(async () => {
+  await flush();
+  const panel = open('打开仓库文章'), filename = input('文件名（位于 content/posts）','');
+  filename.control.placeholder = '例如：测试文章.md';
+  const status = node('p','可以从 Gudu-Z/gudu.blog 的 main 分支读取原文。');
+  panel.append(filename.field,status,action('读取文章',async () => {
+    const path = 'content/posts/'+filename.control.value.trim();
+    const {text,sha} = await readRemote(path);
+    const same = (await listDrafts()).find(d=>d.path===path);
+    if (same) { await activate(await getDraft(same.id)); notify('已打开本机已有的草稿。'); }
+    else await activate({...newDraft(text,path),baseSha:sha});
+    return true;
+  },true));
+  try {
+    const response = await fetch('https://api.github.com/repos/Gudu-Z/gudu.blog/contents/content/posts?ref=main',{credentials:'omit',cache:'no-store'});
+    if (!response.ok) return;
+    const list = node('datalist'); list.id='repo-files';
+    for (const entry of await response.json()) if (validArticlePath(entry.path)) list.append(new Option(entry.name,entry.name));
+    panel.append(list); filename.control.setAttribute('list',list.id);
+  } catch { status.textContent = '联网后可以输入文件名读取文章。'; }
+});
+
+function conflicts(error, state) {
+  const panel = open('远端文件已更改');
+  const choices = [];
+  for (const entry of error.conflicts) {
+    panel.append(node('strong',entry.path),node('p',entry.source==='main'?'main 分支有新版本。':'文章 PR 分支有新版本。'));
+    if (entry.remoteText != null) {
+      for (const [label,text] of [['仓库版本',entry.remoteText],['本机版本',snapshot().source]]) {
+        const detail = node('details'); detail.append(node('summary',label),node('pre',text)); panel.append(detail);
+      }
+    }
+    const select = choose('这项改动',[['','请选择'],['local','使用本机版本'],...(entry.remote ? [['remote','采用仓库版本']] : [])],'');
+    choices.push([entry,select.control]); panel.append(select.field);
+  }
+  panel.append(action('保存选择并返回提交',async () => {
+    if (choices.some(([,c])=>!c.value)) throw Error('请逐项选择要保留的版本。');
+    for (const [entry,choice] of choices) {
+      if (choice.value==='remote') {
+        if (entry.path===draft.path && typeof entry.remoteText==='string') {
+          const parsed=readArticle(entry.remoteText);
+          draft.source=entry.remoteText; fields=parsed.fields; editor.value=parsed.body; titleBox.value=fields.title??'';
+        } else draft.attachments = draft.attachments.filter(a=>a.path!==entry.path);
+      }
+      state = acceptRemoteVersion(state,entry,choice.value==='remote');
+    }
+    draft.publish=state; changed(); await flush(); review();
+  },true));
+}
+function review() {
+  const item = snapshot(), parsed = parseMarkdown(item.source,item.path), meta=parsed.attributes;
+  const slug = slugOf();
+  if (!meta.title?.trim() || !ID.test(slug)) throw Error('请填写文章标题，并在文章信息中设置有效的网址。');
+  if (typeof meta.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(meta.date)
+    || !Number.isFinite(Date.parse(meta.date)) || new Date(meta.date).toISOString().slice(0,10)!==meta.date) throw Error('请在文章信息中填写有效日期。');
+  if (typeof meta.category !== 'string' || !meta.category.trim()) throw Error('请填写文章分类。');
+  if (!validArticlePath(item.path)) throw Error('文章路径无效。');
+  const panel = open('提交文章 PR');
+  panel.append(node('p','Gudu-Z/gudu.blog → main。合并 PR 后，构建好的文章会随博客发布。'));
+  if (meta.draft===true) panel.append(node('p','这篇文章标记为仓库草稿，合并后不会出现在博客中。','message'));
+  const files = [{path:item.path,content:item.source},...item.attachments.map(a=>({path:a.path,content:a.blob}))];
+  const paths=node('ul'); files.forEach(f=>paths.append(node('li',f.path))); panel.append(paths);
+  const md=node('details'); md.append(node('summary','查看待提交的 Markdown'),node('pre',item.source)); panel.append(md);
+  const token=input('GitHub 细粒度令牌','','password'); token.control.autocomplete='off'; token.control.spellcheck=false;
+  const help = node('a','在 GitHub 设置此仓库的令牌');
+  help.href='https://github.com/settings/personal-access-tokens/new?name=Gudu+Writer&contents=write&pull_requests=write';
+  help.target='_blank'; help.rel='noopener noreferrer';
+  panel.append(token.field,help,node('p','选择仓库 gudu.blog，授予 Contents 和 Pull requests 读写权限。令牌仅用于本次提交。'));
+  const status=node('p',''); status.setAttribute('role','status'); panel.append(status);
+  panel.append(action(item.publish?.prNumber?'更新文章 PR':'创建文章 PR',async () => {
+    if (!navigator.onLine) throw Error('当前离线，联网后可从这里提交。');
+    if (!token.control.value.trim()) throw Error('请先输入访问令牌。');
+    const credential=token.control.value.trim(); token.control.value='';
+    await flush(); status.textContent='正在核对远端版本并提交文章…';
+    const state={...draft.publish,base:{[item.path]:item.baseSha??null,...Object.fromEntries(item.attachments.map(a=>[a.path,a.baseSha??null])),...draft.publish?.base}};
+    try {
+      const result=await publishArticle({token:credential,draftId:item.id,title:meta.title,files,state,onState:async next=>{
+        draft.publish=structuredClone(next); changed(); await flush();
+      }});
+      const done=open('PR 已提交'), link=node('a','在 GitHub 查看 PR #'+result.prNumber);
+      link.href=result.prUrl; link.target='_blank'; link.rel='noopener noreferrer';
+      done.append(link,node('p','可在这里继续写，下一次提交会更新这篇文章的 PR。'));
+    } catch (error) {
+      status.textContent='';
+      if (error instanceof GitHubConflict) conflicts(error,error.state);
+      else throw error;
+    }
+  },true));
+}
+$('review').onclick=run(async()=>{await flush();review();});
+
+async function initialize() {
+  try {
+    const entries=await listDrafts();
+    const id=currentId(), prior=entries.find(entry=>entry.id===id) ?? entries[0];
+    await activate(prior ? await getDraft(prior.id) || fresh() : fresh());
+  } catch (error) {
+    if (!draft) {
+      draft=fresh(); fields=readArticle(draft.source).fields;
+      viewHeader(); renderPreview();
+    }
+    $('saved').textContent='本地草稿未就绪 · 请导出备份';
+    throw error;
+  } finally {
+    for (const region of document.querySelectorAll('.topbar, .workspace')) region.inert=false;
+  }
+}
+run(initialize)();
+prepareOffline().then(()=>{
+  $('offline-state').textContent='已可离线使用'; $('offline-dot').classList.add('ready');
+}).catch(error=>{ $('offline-state').textContent='离线资源未就绪'; $('offline-state').title=error.message; });

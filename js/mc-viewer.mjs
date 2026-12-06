@@ -519,7 +519,10 @@ async function staticDetails(renderer, data, assets, signal) {
   await renderer.renderSigns(extractSigns(tiles, data), assets, { signal });
   const heads = extractPlayerHeads(tiles, data);
   for (const head of heads) {
-    const url = typeof head.skinUrl === 'string' ? URL.parse(head.skinUrl, location.href) : null;
+    let url;
+    if (typeof head.skinUrl === 'string') {
+      try { url = new URL(head.skinUrl, location.href); } catch { /* Invalid player-head texture. */ }
+    }
     head.skinUrl = url?.origin === location.origin ? url.href : null;
   }
   await renderer.renderPlayerHeads(heads, assets, { signal });
@@ -531,7 +534,7 @@ async function staticDetails(renderer, data, assets, signal) {
 
 const stillOffset = [0, 0, 0];
 
-export async function createSceneViewer(container, scene, { sceneURL, name = '红石结构', camera: bookmarkCamera, bookmarkFollowOffset,
+export async function createSceneViewer(container, scene, { sceneURL, localAssets, name = '红石结构', camera: bookmarkCamera, bookmarkFollowOffset,
   focus: initialFocus, theme = 'auto', onStatus, onFocusBox, inset, signal: parentSignal } = {}) {
   const lifecycle = new AbortController(), { signal } = lifecycle;
   parentSignal?.throwIfAborted();
@@ -713,9 +716,10 @@ export async function createSceneViewer(container, scene, { sceneURL, name = '�
   }
 
   try {
+    const schematicURL = scene.schematic && new URL(scene.schematic, sceneURL);
     const [, structure] = await Promise.all([
       assets.ready(),
-      scene.schematic ? readSchematic(new URL(scene.schematic, sceneURL), signal) : null,
+      schematicURL ? readSchematic(localAssets?.get(schematicURL.href) ?? schematicURL, signal) : null,
     ]);
     signal.throwIfAborted();
     palette = structure?.palette ?? readPalette(scene.palette);

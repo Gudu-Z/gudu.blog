@@ -1,0 +1,12 @@
+{
+  "id": "./",
+  "name": "Gudu 写作室",
+  "short_name": "写作室",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f8f8f4",
+  "theme_color": "#f8f8f4",
+  "icons": [{ "src": "./icon.png", "type": "image/png", "sizes": "512x512", "purpose": "any maskable" }]
+}
