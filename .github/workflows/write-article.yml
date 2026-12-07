@@ -1,0 +1,75 @@
+name: Build article PR
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: write-article-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'write/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out trusted builder
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: builder
+          persist-credentials: false
+      - name: Check out article sources
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: article
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install the builder's locked dependencies
+        working-directory: builder
+        run: npm ci
+      - name: Prepare Noto Sans SC for Chinese font subsets
+        run: |
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/NotoSansSC-VF.ttf" \
+            https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/Variable/TTF/Subset/NotoSansSC-VF.ttf
+          echo "GUDU_ARTICLE_FONT=$RUNNER_TEMP/NotoSansSC-VF.ttf" >> "$GITHUB_ENV"
+      - name: Build and verify the PR content with the base branch's code
+        working-directory: builder
+        run: |
+          node --input-type=module <<'JS'
+          import { execFileSync } from 'node:child_process';
+          import { resolve } from 'node:path';
+          import { buildBlog } from './scripts/build-blog.mjs';
+          import { syncArticleFonts } from './scripts/article-fonts.mjs';
+          const root = resolve('../article');
+          const entries = execFileSync('git', ['ls-tree', '-rz', 'HEAD'], { cwd: root }).toString().split('\0');
+          if (entries.some(entry => entry.startsWith('120000 ') || entry.startsWith('160000 '))) {
+            throw Error('Article builds require ordinary repository files.');
+          }
+          for (const checkOnly of [false, true]) {
+            const { fonts } = await buildBlog({ root, checkOnly });
+            await syncArticleFonts({ root, fonts, checkOnly });
+          }
+          JS
+          node scripts/write-scene-catalog.mjs "$GITHUB_WORKSPACE/article"
+      - name: Commit generated pages and fonts to the article branch
+        working-directory: article
+        env:
+          BRANCH: ${{ github.head_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A fresh checkout of a blog with zero articles lacks these generated directories.
+          mkdir -p posts assets/fonts/articles
+          git add -A -- index.html 404.html js/posts-data.js feed.xml sitemap.xml robots.txt posts/ assets/fonts/articles/ write/scene-catalog.mjs
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Build article pages and fonts'
+          git -c 'credential.helper=!gh auth git-credential' push origin "HEAD:refs/heads/$BRANCH"

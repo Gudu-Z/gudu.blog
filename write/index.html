@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#080b10">
+  <meta name="robots" content="noindex,nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' https://api.github.com; frame-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>写作室 · Gudu</title>
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <script src="../js/site-theme.js"></script>
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/blog.css">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body data-mode="split">
+  <header class="topbar" inert>
+    <div class="brand">
+      <button id="library-toggle" class="square" aria-label="切换草稿列表" aria-controls="library" aria-expanded="false" data-icon="sidebar"></button>
+      <span class="brand-mark" aria-hidden="true">
+        <img class="brand-logo" src="../assets/brand/gudu-logo-light.svg" alt="" width="40" height="40">
+        <img class="brand-logo brand-logo-day" src="../assets/brand/gudu-logo-dark.svg" alt="" width="40" height="40">
+      </span>
+      <span class="brand-name">GUDU</span><span class="brand-rule" aria-hidden="true"></span><strong>写作室</strong>
+    </div>
+    <div class="view-tabs" role="group" aria-label="工作区视图"><button data-mode="edit" aria-pressed="false">写作</button><button data-mode="split" aria-pressed="true">对照</button><button data-mode="preview" aria-pressed="false">预览</button></div>
+    <div class="header-actions">
+      <button class="square header-theme" type="button" data-theme-toggle aria-label="日间模式" aria-pressed="false" title="切换日间 / 夜间模式">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><g transform="rotate(18 12 12)"><path class="theme-jet" d="M12 1.2v6.3M12 16.5v6.3"/><ellipse cx="12" cy="12" rx="10.2" ry="3.1"/><circle class="theme-core" cx="12" cy="12" r="2.2"/></g></svg>
+      </button>
+      <button id="review" class="primary" data-icon="branch">提交 PR</button>
+    </div>
+  </header>
+  <div class="workspace" inert>
+    <aside id="library" aria-label="本机草稿">
+      <div class="library-heading"><h2>草稿箱</h2><span id="draft-count"></span></div>
+      <button class="new-draft" id="new" data-icon="plus">新建文章</button>
+      <nav aria-label="草稿列表" id="draft-list"></nav>
+      <div class="file-actions"><button id="import" data-icon="folder">导入文件</button><button id="remote" data-icon="branch">管理仓库文章</button><button id="backup" data-icon="download">导出草稿包</button></div>
+      <div class="offline"><i id="offline-dot"></i><span id="offline-state" role="status">准备离线资源…</span></div>
+    </aside>
+    <button id="scrim" aria-label="关闭草稿列表" tabindex="-1"></button>
+    <main>
+      <div class="document-bar"><span class="crumb" data-icon="file">草稿箱 <b>/</b> <span id="crumb-title">未命名文章</span></span><button id="details" class="subtle" data-icon="tune">文章信息</button></div>
+      <div class="panes">
+        <section class="edit-pane" aria-label="Markdown 编辑器">
+          <div class="pane-label"><span><i class="edit-dot"></i> Markdown</span><span id="word-count">0 字</span></div>
+          <div class="writing">
+            <input id="title" type="text" aria-label="文章标题" placeholder="文章标题" autocomplete="off" maxlength="250">
+            <div id="byline"></div>
+            <label class="sr-only" for="body">Markdown 正文</label>
+            <textarea id="body" placeholder="从这里开始写正文…" spellcheck="false" autocapitalize="off"></textarea>
+          </div>
+          <div class="tools" aria-label="插入 Markdown"><button id="bold" title="加粗 (⌘/Ctrl+B)" aria-label="加粗"><b>B</b></button><button id="heading" title="二级标题" aria-label="二级标题">H₂</button><button id="code" data-icon="code" title="代码块" aria-label="代码块"></button><span class="tool-divider"></span><button id="picture" data-icon="image">图片</button><button id="scene" data-icon="cube">红石回放</button></div>
+        </section>
+        <section class="preview-pane" aria-label="文章预览"><div class="pane-label"><span><i></i> 文章预览</span></div><p id="preview-error" role="status" hidden></p><iframe id="preview" src="./preview.html" title="文章实时预览" referrerpolicy="no-referrer"></iframe></section>
+      </div>
+      <footer><span id="saved" role="status">读取本机草稿…</span><span id="net"></span></footer>
+    </main>
+  </div>
+  <input id="file-input" type="file" accept=".md,.markdown,.zip" hidden>
+  <input id="image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden>
+  <dialog id="sheet"><div class="dialog-header"><h2 id="sheet-title"></h2><button id="close" class="square" aria-label="关闭" data-icon="close"></button></div><div id="sheet-body"></div></dialog>
+  <p id="notice" role="status" hidden></p>
+</body>
+</html>

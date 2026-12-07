@@ -79,13 +79,16 @@ function dockControls(stage, controls, signal) {
   dock();
 }
 
-function mountFigure(figure) {
+export function mountReplayFigure(figure, localAssets) {
   const toggle = figure.querySelector('[data-mc-open]');
   const view = figure.querySelector('[data-mc-view]');
   const status = figure.querySelector('[data-mc-status]');
-  const poster = figure.querySelector('[data-mc-poster]');
+  let poster = figure.querySelector('[data-mc-poster]');
   const sceneURL = new URL(figure.dataset.src, document.baseURI);
-  const reopenLabel = toggle.textContent;
+  // An author preview can open unpublished files from the current draft.
+  const sourceURL = localAssets?.get(sceneURL.href) ?? sceneURL.href;
+  const sceneCache = localAssets ? new Map() : scenes;
+  let reopenLabel = toggle.textContent;
   const stage = document.createElement('div');
   stage.className = 'mc-stage';
   // The view takes focus (by Tab, or a press on the model), so the replay's
@@ -151,15 +154,36 @@ function mountFigure(figure) {
     const { signal } = session;
     status.textContent = '正在读取场景…';
     try {
-      let scene = scenes.get(sceneURL.href);
+      let scene = sceneCache.get(sourceURL);
       if (!scene) {
-        const response = await fetch(sceneURL, { signal });
+        const response = await fetch(sourceURL, { signal });
         if (!response.ok) throw new Error(`读取场景失败（HTTP ${response.status}）`);
         scene = validateScene(await response.json());
         if (signal.aborted) return;
-        scenes.set(sceneURL.href, scene);
+        sceneCache.set(sourceURL, scene);
       }
-      const bookmark = scene.bookmarks?.[figure.dataset.bookmark] ?? {};
+      const bookmarkId = figure.dataset.bookmark;
+      if (localAssets && bookmarkId && !Object.hasOwn(scene.bookmarks ?? {}, bookmarkId)) {
+        throw Error(`找不到书签 ${bookmarkId}。`);
+      }
+      const bookmark = scene.bookmarks?.[bookmarkId] ?? {};
+      // Published pages resolve poster and schematic metadata at build time;
+      // preview-only attachments first become available here.
+      if (localAssets) {
+        if (scene.schematic) {
+          figure.dataset.mcKind = 'structure';
+          reopenLabel = '查看 3D 结构';
+        }
+        const file = bookmark.poster ?? scene.poster;
+        if (file && !poster) {
+          const url = new URL(file, sceneURL).href;
+          poster = document.createElement('img');
+          poster.dataset.mcPoster = '';
+          poster.alt = '';
+          poster.src = localAssets.get(url) ?? url;
+          stage.prepend(poster);
+        }
+      }
       const replay = scene.schematic ? null : createReplay(scene);
       const firstArea = replay?.followAreas[0];
       let followArea = firstArea, followOffset;
@@ -288,7 +312,7 @@ function mountFigure(figure) {
       const { createSceneViewer } = await import('./mc-viewer.mjs');
       if (signal.aborted) return;
       const instance = await createSceneViewer(stage, scene, {
-        sceneURL, camera: bookmark.camera, bookmarkFollowOffset, focus: bookmark.focus, signal,
+        sceneURL, localAssets, camera: bookmark.camera, bookmarkFollowOffset, focus: bookmark.focus, signal,
         name: figure.querySelector('figcaption')?.textContent || '红石结构',
         theme: document.documentElement.dataset.theme || 'dark', onStatus,
         onFocusBox: (box, model) => callout?.place(box, model),
@@ -339,6 +363,7 @@ function mountFigure(figure) {
     }, { rootMargin: '320px 0px' });
     observer.observe(figure);
   }
+  return release;
 }
 
-document.querySelectorAll('figure.mc-scene').forEach(mountFigure);
+document.querySelectorAll('figure.mc-scene:not([data-mc-manual])').forEach(figure => mountReplayFigure(figure));

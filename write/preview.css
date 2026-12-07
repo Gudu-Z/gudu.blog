@@ -1,0 +1,81 @@
+/* Article typography, figures and registration marks come from the reader.
+   The embedded proof uses tighter margins so a split view still has room. */
+html { scroll-behavior: auto; }
+body.article-page { min-height: 100vh; }
+.article-shell {
+  --rail-gap: 16px;
+  width: min(1010px, calc(100% - clamp(40px, 10vw, 100px)));
+  padding-block: clamp(26px, 5vw, 52px) 64px;
+}
+.article-header { --header-gap: clamp(26px, 5vw, 50px); }
+.article-title { font-size: clamp(28px, 5vw, 50px); margin-bottom: 24px; }
+.article-deck { margin: 0 0 24px; }
+.article-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.article-facts::before {
+  background: var(--calibration), linear-gradient(var(--rule-strong) 0 0) 50% 0 / 1px 5px no-repeat;
+}
+.article-body > h2:not(:first-child) { margin-top: clamp(36px, 8vw, 80px); }
+.article-body .mc-scene { margin-block: 2em; }
+.article-body .mc-scene button { touch-action: manipulation; }
+
+/* Safari versions predating light-dark() still need readable copy and
+   contrast for the inline code, rules and interactive replay controls. */
+@supports not (color: light-dark(black, white)) {
+  :root {
+    --space: #080b10;
+    --paper: #e6e9ec;
+    --red: #f06446;
+    --muted: #949da8;
+    --panel: #0d1117;
+    --preview-copy: #c6ced7;
+    --preview-rule: #38414a;
+    --preview-label: #a8b2bb;
+    --preview-signal: #f69b85;
+  }
+  :root[data-theme="light"] {
+    --space: #eef0f2;
+    --paper: #0e1012;
+    --muted: #434b55;
+    --panel: #e4e7eb;
+    --preview-copy: #1d232a;
+    --preview-rule: #b8c1c9;
+    --preview-label: #323a42;
+    --preview-signal: #ad3619;
+  }
+  .article-page {
+    --line: var(--preview-rule);
+    --rule: var(--preview-rule);
+    --rule-strong: var(--muted);
+    --rail-inner: var(--preview-rule);
+    --rail-outer: var(--preview-rule);
+    --article-veil: transparent;
+    --label: var(--preview-label);
+    --code-name: var(--muted);
+    --signal-text: var(--preview-signal);
+  }
+  .article-body { color: var(--preview-copy); }
+  .article-body pre code { color: var(--paper); }
+  .code-block { background: var(--registration), var(--panel); }
+  .article-body .mc-scene {
+    --mc-ground: var(--panel);
+    --mc-glass: var(--space);
+    --mc-glass-dense: var(--space);
+    --mc-mark-halo: var(--space);
+    --mc-kind-set: #ffbd57;
+    --mc-kind-tick: #86dc6e;
+    --mc-kind-neighbour: #46d3e6;
+    --mc-kind-piston: #78a2ff;
+    --mc-kind-shape: #c493ff;
+    --mc-kind-event: #ff82b4;
+    --mc-kind-game: var(--paper);
+    --mc-kind-other: var(--label);
+  }
+  :root[data-theme="light"] .article-body .mc-scene {
+    --mc-kind-set: #966000;
+    --mc-kind-tick: #2e7822;
+    --mc-kind-neighbour: #007386;
+    --mc-kind-piston: #2d5fd8;
+    --mc-kind-shape: #7b42d6;
+    --mc-kind-event: #b82060;
+  }
+}
