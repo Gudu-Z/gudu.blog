@@ -95,10 +95,14 @@ button.primary:hover:enabled { background: #ff876b; color: #171111; }
 .new-draft { justify-content: center; min-height: 42px; border: var(--edge); font-size: 13px; letter-spacing: .05em; }
 .new-draft svg { color: var(--signal); }
 #draft-list { overflow-y: auto; overscroll-behavior: contain; min-height: 0; flex: 1; margin: 14px -2px; }
+.draft-row { display: grid; grid-template-columns: minmax(0,1fr) auto; border-bottom: var(--edge); }
 .draft {
-  position: relative; width: 100%; display: grid; gap: 5px; padding: 11px 14px;
-  text-align: start; border-bottom: var(--edge);
+  position: relative; width: 100%; min-width: 0; display: grid; gap: 5px; padding: 11px 8px 11px 14px;
+  text-align: start;
 }
+.draft-delete { min-width: 44px; min-height: 44px; align-self: stretch; color: var(--muted); font-size: 12px; }
+.draft[aria-current=true] + .draft-delete { background: var(--tint); }
+.draft-delete:is(:hover, :focus-visible) { color: var(--signal); }
 .draft strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; font-size: 14px; }
 .draft small { font: 11px/1.45 var(--mono); color: var(--muted); }
 .draft[aria-current=true] { background: var(--tint); }

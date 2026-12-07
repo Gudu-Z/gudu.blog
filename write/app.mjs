@@ -1,4 +1,4 @@
-import { newDraft, listDrafts, getDraft, saveDraft, validArticlePath, validAttachmentPath } from './storage.mjs';
+import { newDraft, listDrafts, getDraft, saveDraft, deleteDraft, validArticlePath, validAttachmentPath } from './storage.mjs';
 import { readArticle, createArticle, updateArticle } from './format.mjs';
 import { exportDraft, importDraft } from './archive.mjs';
 import { parseMarkdown } from './vendor/markdown.mjs';
@@ -97,13 +97,50 @@ async function list() {
   const entries = await listDrafts();
   $('draft-count').textContent = String(entries.length);
   const nodes = entries.map(item => {
+    const row = node('div',null,'draft-row');
     const b = node('button',null,'draft');
     b.setAttribute('aria-current',String(item.id === draft?.id));
     b.append(node('strong',item.title || '未命名文章'),node('small',new Date(item.updatedAt).toLocaleDateString('zh-CN')+' · '+time(item.updatedAt)));
     b.onclick = run(async () => { await flush(); const next = await getDraft(item.id); if (next) await activate(next); });
-    return b;
+    const remove = node('button','删除','draft-delete');
+    remove.setAttribute('aria-label','删除草稿「'+item.title+'」');
+    remove.onclick = run(() => confirmDraftRemoval(item));
+    row.append(b,remove);
+    return row;
   });
   $('draft-list').replaceChildren(...nodes);
+}
+async function confirmDraftRemoval(item) {
+  const active = item.id === draft.id;
+  if (active) {
+    await flush();
+    if (draft.id !== item.id) throw Error('当前草稿已切换，请重新选择要删除的草稿。');
+  }
+  const revision = active ? draft.revision : item.revision;
+  const title = active ? draft.title || '未命名文章' : item.title;
+  const panel = open('删除本机草稿');
+  const cancel = action('取消', () => true);
+  panel.append(
+    node('p','确定删除「'+title+'」？这会从此设备移除这篇草稿及其本地附件。'),
+    cancel,
+    action('确认删除', async () => {
+      try {
+        await deleteDraft(item.id,revision);
+      } catch (error) {
+        if (error.code === 'CONFLICT') await list();
+        throw error;
+      }
+      if (draft.id === item.id) {
+        if (currentId() === item.id) {
+          try { localStorage.removeItem(localKey); } catch {}
+        }
+        await openLastDraft();
+      } else await list();
+      notify('已删除本机草稿「'+title+'」。');
+      return true;
+    },true)
+  );
+  cancel.focus();
 }
 async function flush() {
   clearTimeout(saveTimer);
@@ -130,17 +167,17 @@ async function flush() {
   })();
   try { await saving; } finally { saving = null; }
 }
-async function activate(item) {
+async function activate(item, { blank = false } = {}) {
   const parsed = readArticle(item.source);
   draft = item; fields = parsed.fields;
   editor.value = parsed.body; titleBox.value = fields.title ?? '';
-  dirty = item.revision ? 0 : 1; saved = 0;
+  dirty = item.revision || blank ? 0 : 1; saved = 0;
   if (drawer.matches) library(false);
   viewHeader(); renderPreview();
   if (dirty) await flush();
   else {
-    $('saved').textContent = '已保存到此设备 · '+time(item.updatedAt);
-    try { localStorage.setItem(localKey,draft.id); } catch {}
+    $('saved').textContent = blank ? '输入后自动保存' : '已保存到此设备 · '+time(item.updatedAt);
+    if (!blank) { try { localStorage.setItem(localKey,draft.id); } catch {} }
     await list();
   }
 }
@@ -389,11 +426,15 @@ function review() {
 }
 $('review').onclick=run(async()=>{await flush();review();});
 
+async function openLastDraft() {
+  const entries = await listDrafts();
+  const prior = entries.find(entry => entry.id === currentId()) ?? entries[0];
+  const item = prior && await getDraft(prior.id);
+  await activate(item || fresh(), { blank: !item });
+}
 async function initialize() {
   try {
-    const entries=await listDrafts();
-    const id=currentId(), prior=entries.find(entry=>entry.id===id) ?? entries[0];
-    await activate(prior ? await getDraft(prior.id) || fresh() : fresh());
+    await openLastDraft();
   } catch (error) {
     if (!draft) {
       draft=fresh(); fields=readArticle(draft.source).fields;

@@ -67,11 +67,12 @@ try {
   const input = (id, value) => evaluate(`document.querySelector('${id}').value=${JSON.stringify(value)}; document.querySelector('${id}').dispatchEvent(new Event('input',{bubbles:true}))`);
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const loaded = "document.querySelector('#saved')?.textContent.includes('已保存')";
+  const emptyLibrary = "document.querySelector('#saved')?.textContent === '输入后自动保存' && document.querySelector('#draft-count').textContent === '0'";
   await call('Runtime.enable');
   await call('Network.enable');
   await call('Emulation.setDeviceMetricsOverride', {width:1024,height:768,deviceScaleFactor:1,mobile:false});
   await call('Page.navigate', {url:origin+'/write/'});
-  await until(loaded, 'Initial draft');
+  await until(emptyLibrary, 'Empty editor before first edit');
   await until("document.querySelector('#offline-state')?.textContent.includes('已可') && !!navigator.serviceWorker.controller", 'Service worker');
   assert.equal(await evaluate("document.body.dataset.mode"), 'split');
   const title = '红石机器检查', body = '## 机器测试\n\n**粗体**与图片';
@@ -126,8 +127,42 @@ try {
     }
   })()`);
   assert.deepEqual(conflictCode, ['CONFLICT','version two']);
+  const currentId = "localStorage.getItem('gudu-writer-current')";
+  const importedId = await evaluate(currentId);
+  const count = "document.querySelector('#draft-count').textContent";
+  const dialog = "document.querySelector('#sheet')";
+  const inactiveDelete = '.draft[aria-current=false] + .draft-delete';
+  async function chooseInDialog(label) {
+    await until(dialog + ".open && " + dialog + ".querySelector('button.primary')?.textContent === '确认删除'", 'Delete confirmation');
+    await evaluate(`[...document.querySelectorAll('#sheet-body button')].find(button => button.textContent === ${JSON.stringify(label)}).click()`);
+    await until('!' + dialog + '.open', 'Delete dialog closed');
+  }
+  await click('#library-toggle');
+  await click(inactiveDelete);
+  await chooseInDialog('取消');
+  assert.equal(await evaluate(count), '2');
+  await click(inactiveDelete);
+  await chooseInDialog('确认删除');
+  assert.equal(await evaluate(count), '1');
+  assert.equal(await evaluate(currentId), importedId, 'Deleting another draft keeps the imported copy selected');
+  await call('Page.reload');
+  await until(loaded + " && " + count + " === '1'", 'Remaining draft restored offline');
+  assert.equal(await evaluate(currentId), importedId);
+  assert.equal(await evaluate("document.querySelector('#body').value"), savedBody);
+  await click('button[data-mode="preview"]');
+  await until("[...("+preview+"?.images ?? [])].some(i=>i.alt==='图片.png' && i.naturalWidth===1)", 'Surviving draft still has its image');
+  await click('#library-toggle');
+  await click('.draft[aria-current=true] + .draft-delete');
+  await chooseInDialog('确认删除');
+  await until(emptyLibrary, 'Deleted the final draft');
+  await call('Page.reload');
+  await until(emptyLibrary, 'Empty library persists across offline restart');
+  assert.equal(await evaluate("document.querySelector('#body').value"), '');
+  await input('#body','删除后继续写作');
+  await until(loaded + " && " + count + " === '1'", 'First edit creates a new draft');
+  assert.notEqual(await evaluate(currentId), importedId);
   assert.deepEqual(errors, []);
-  console.log('Writer verified at 1024px and 390px: preview, attachment, offline reload and 3D replay, backup restore, and conflicting saves.');
+  console.log('Writer verified at 1024px and 390px: preview, attachments, offline reload and 3D replay, backup restore, conflicting saves, and draft deletion.');
 } finally {
   ws?.close();
   proc.kill();
