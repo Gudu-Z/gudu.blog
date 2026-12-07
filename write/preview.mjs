@@ -2,8 +2,24 @@ import { isSceneCached } from './offline.mjs';
 
 const article = document.querySelector('article');
 const heading = document.querySelector('h1');
+const deck = document.querySelector('.article-deck');
+const facts = document.querySelector('.article-facts');
+const category = facts.querySelector('.article-category');
+const date = facts.querySelector('time');
 const objects = new Map(), figures = new Map();
 let latest, revision = 0;
+
+// Keep the embedded article on the writer's current theme, including a URL
+// override. The site's theme event updates any running replay in place.
+if (window.frameElement && parent.SiteTheme) {
+  const syncTheme = () => window.SiteTheme.set(parent.SiteTheme.current, { save: false });
+  syncTheme();
+  addEventListener('pageshow', () => {
+    syncTheme();
+    parent.addEventListener('site:theme', syncTheme);
+  });
+  addEventListener('pagehide', () => parent.removeEventListener('site:theme', syncTheme));
+}
 // This preview has no navigation of its own except internal heading links.
 function keepPreview(event) {
   const link = event.target.closest?.('a');
@@ -79,6 +95,15 @@ async function update(data) {
   for (const [replacement, original] of reuse) replacement.replaceWith(original);
   heading.textContent = data.title;
   heading.hidden = !data.title;
+  const meta = data.meta ?? {};
+  deck.textContent = meta.deck ?? '';
+  deck.hidden = !meta.deck;
+  category.textContent = meta.category ?? '';
+  category.closest('div').hidden = !meta.category;
+  date.dateTime = meta.date ?? '';
+  date.textContent = date.dateTime.replaceAll('-', '.');
+  date.closest('div').hidden = !meta.date;
+  facts.hidden = !meta.date && !meta.category;
   article.replaceChildren(fragment);
   for (const item of figures.values()) if (item.mount && !item.dispose) {
     item.dispose = item.mount(item.figure, item.assets);

@@ -45,6 +45,7 @@ async function files(directory) {
 const shell = [
   ...(await files('write')).filter(path => !['write/sw.js','write/resources.mjs','write/scene-catalog.mjs','write/vendor/LICENSES.txt'].includes(path)),
   'css/style.css', 'css/blog.css', 'css/mc-article.css', 'assets/fonts/barlow-condensed-black-latin.woff2',
+  'assets/brand/gudu-logo-light.svg', 'assets/brand/gudu-logo-dark.svg', 'assets/favicon.svg', 'js/site-theme.js',
   'js/mc-playback-settings.mjs', 'js/mc-replay.mjs',
 ].sort();
 const engine = [

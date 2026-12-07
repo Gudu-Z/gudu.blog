@@ -80,7 +80,10 @@ function renderPreview() {
   const err = $('preview-error');
   try {
     const content = editor.value.trim() ? parseMarkdown(snapshot().source, draft.path).html : '';
-    showPreview($('preview'), {html:content,title:titleBox.value || '未命名文章',attachments:draft.attachments});
+    showPreview($('preview'), {
+      html: content, title: titleBox.value || '未命名文章', attachments: draft.attachments,
+      meta: { category: fields.category, date: fields.date, deck: fields.excerpt || fields.summary || '' },
+    });
     err.hidden = true;
   } catch (e) { err.textContent = e.message; err.hidden = false; }
 }

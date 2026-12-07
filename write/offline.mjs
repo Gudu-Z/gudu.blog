@@ -103,8 +103,8 @@ export async function isSceneCached(id, attachments = []) {
 const previews = new WeakMap();
 const blobKeys = new WeakMap();
 let nextBlobKey = 0;
-export function showPreview(iframe, { html, title, attachments = [] }) {
-  const data = { type: 'writer-preview', html, title, attachments: attachments.map(({path, blob}) => {
+export function showPreview(iframe, { html, title, meta, attachments = [] }) {
+  const data = { type: 'writer-preview', html, title, meta, attachments: attachments.map(({path, blob}) => {
     if (!blobKeys.has(blob)) blobKeys.set(blob, ++nextBlobKey);
     return {path, blob, key: blobKeys.get(blob)};
   }) };

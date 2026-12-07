@@ -7,11 +7,24 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; script-src 'self'; connect-src 'self' blob: data:; img-src 'self' blob: data: https:; style-src 'self' 'unsafe-inline'; object-src 'none'; form-action 'none'">
   <base href="../posts/">
   <title>文章预览</title>
+  <script src="../js/site-theme.js"></script>
   <link rel="stylesheet" href="../css/style.css">
   <link rel="stylesheet" href="../css/blog.css">
   <link rel="stylesheet" href="../css/mc-article.css">
   <link rel="stylesheet" href="../write/preview.css">
   <script type="module" src="../write/preview.mjs"></script>
 </head>
-<body class="article-page"><main><h1 class="article-title"></h1><article class="article-body"></article></main></body>
+<body class="article-page">
+  <main class="article-shell">
+    <header class="article-header">
+      <h1 class="article-title" hidden></h1>
+      <p class="article-deck" hidden></p>
+      <dl class="article-facts" hidden>
+        <div><dt>分类 <span aria-hidden="true">/ CATEGORY</span></dt><dd class="article-category"></dd></div>
+        <div><dt>发布 <span aria-hidden="true">/ DATE</span></dt><dd><time></time></dd></div>
+      </dl>
+    </header>
+    <div class="article-layout"><article class="article-body" aria-label="文章正文"></article></div>
+  </main>
+</body>
 </html>
