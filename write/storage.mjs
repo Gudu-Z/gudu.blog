@@ -82,8 +82,8 @@ function conflict() {
 export function listDrafts() {
   return transaction('readonly', (drafts, assets, done) => {
     const request = drafts.getAll();
-    request.onsuccess = () => done(request.result.map(({ id, path, title, updatedAt, revision }) =>
-      ({ id, path, title: title || '未命名文章', updatedAt, revision })).sort((a, b) => b.updatedAt - a.updatedAt));
+    request.onsuccess = () => done(request.result.map(({ id, path, title, updatedAt, revision, removalSourceSha }) =>
+      ({ id, path, title: title || '未命名文章', updatedAt, revision, removalSourceSha })).sort((a, b) => b.updatedAt - a.updatedAt));
   });
 }
 
@@ -139,6 +139,23 @@ export async function saveDraft(draft) {
     storedBlobs.set(blob, record.attachments[index].key);
     return { ...meta, blob };
   }) };
+}
+
+// Read and insert in one transaction: retries and simultaneous tabs share the
+// same intact copy, and a previous copy that the author edited is kept.
+export function retainRepositoryDraft(path, sha, title, source) {
+  const record = { ...newDraft(source, path), title, removalSourceSha: sha, updatedAt: Date.now(), revision: 1 };
+  validateDraft(record);
+  return transaction('readwrite', (drafts, assets, done) => {
+    const request = drafts.getAll();
+    request.onsuccess = () => {
+      const existing = request.result.find(item => item.path === path && item.removalSourceSha === sha
+        && item.source === source && !item.baseSha && !item.publish && !item.attachments.length);
+      if (existing) { done(existing.id); return; }
+      drafts.add(record);
+      done(record.id);
+    };
+  });
 }
 
 export function deleteDraft(id, revision) {

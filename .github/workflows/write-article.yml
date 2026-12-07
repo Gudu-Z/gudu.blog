@@ -67,6 +67,8 @@ jobs:
           BRANCH: ${{ github.head_ref }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A fresh checkout of a blog with zero articles lacks these generated directories.
+          mkdir -p posts assets/fonts/articles
           git add -A -- index.html 404.html js/posts-data.js feed.xml sitemap.xml robots.txt posts/ assets/fonts/articles/ write/scene-catalog.mjs
           if git diff --cached --quiet; then exit 0; fi
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Build article pages and fonts'

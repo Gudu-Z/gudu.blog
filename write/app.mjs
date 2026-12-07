@@ -1,9 +1,9 @@
-import { newDraft, listDrafts, getDraft, saveDraft, deleteDraft, validArticlePath, validAttachmentPath } from './storage.mjs';
+import { newDraft, listDrafts, getDraft, saveDraft, deleteDraft, retainRepositoryDraft, validArticlePath, validAttachmentPath } from './storage.mjs';
 import { readArticle, createArticle, updateArticle } from './format.mjs';
 import { exportDraft, importDraft } from './archive.mjs';
 import { parseMarkdown } from './vendor/markdown.mjs';
 import { prepareOffline, showPreview, cacheScene, isSceneCached } from './offline.mjs';
-import { publishArticle, readArticle as readRemote, acceptRemoteVersion, GitHubConflict } from './github.mjs';
+import { publishArticle, deleteRepositoryArticle, readArticle as readRemote, acceptRemoteVersion, GitHubConflict } from './github.mjs';
 import { node, notify, open, input, choose, row, action } from './dialogs.mjs';
 import { sceneIds, categories as catalog } from './resources.mjs';
 
@@ -100,7 +100,8 @@ async function list() {
     const row = node('div',null,'draft-row');
     const b = node('button',null,'draft');
     b.setAttribute('aria-current',String(item.id === draft?.id));
-    b.append(node('strong',item.title || '未命名文章'),node('small',new Date(item.updatedAt).toLocaleDateString('zh-CN')+' · '+time(item.updatedAt)));
+    const date = new Date(item.updatedAt).toLocaleDateString('zh-CN');
+    b.append(node('strong',item.title || '未命名文章'),node('small',(item.removalSourceSha ? '下架留稿 · ' : '') + date + ' · ' + time(item.updatedAt)));
     b.onclick = run(async () => { await flush(); const next = await getDraft(item.id); if (next) await activate(next); });
     const remove = node('button','删除','draft-delete');
     remove.setAttribute('aria-label','删除草稿「'+item.title+'」');
@@ -337,25 +338,112 @@ $('backup').onclick = run(async () => {
 });
 $('remote').onclick = run(async () => {
   await flush();
-  const panel = open('打开仓库文章'), filename = input('文件名（位于 content/posts）','');
+  await manageArticles();
+});
+
+async function manageArticles(selectedPath = '') {
+  const panel = open('管理仓库文章');
+  const manual = 'manual';
+  const picker = choose('仓库文章', [['','请选择文章'],[manual,'手动输入文件名…']], '');
+  picker.control.id = 'repo-article';
+  const filename = input('文件名（位于 content/posts）','');
   filename.control.placeholder = '例如：测试文章.md';
-  const status = node('p','可以从 Gudu-Z/gudu.blog 的 main 分支读取原文。');
-  panel.append(filename.field,status,action('读取文章',async () => {
-    const path = 'content/posts/'+filename.control.value.trim();
-    const {text,sha} = await readRemote(path);
-    const same = (await listDrafts()).find(d=>d.path===path);
-    if (same) { await activate(await getDraft(same.id)); notify('已打开本机已有的草稿。'); }
-    else await activate({...newDraft(text,path),baseSha:sha});
+  filename.field.hidden = true;
+  const status = node('p','正在读取 Gudu-Z/gudu.blog 的文章列表…');
+  status.setAttribute('role','status');
+  function selected() {
+    const path = picker.control.value === manual ? 'content/posts/' + filename.control.value.trim() : picker.control.value;
+    if (!validArticlePath(path)) throw Error('请选择文章，或输入完整的 Markdown 文件名。');
+    return path;
+  }
+  const edit = action('打开编辑', async () => {
+    const path = selected();
+    const same = (await listDrafts()).find(item => item.path === path && !item.removalSourceSha);
+    const local = same && await getDraft(same.id);
+    if (local) {
+      await activate(local);
+      notify('已打开本机已有的草稿。');
+    } else {
+      const { text, sha } = await readRemote(path);
+      await activate({ ...newDraft(text, path), baseSha: sha });
+    }
     return true;
-  },true));
+  }, true);
+  const remove = action('删除文章', async () => {
+    const path = selected();
+    const { text, sha } = await readRemote(path);
+    reviewRemoval(path, text, sha);
+  });
+  function updateSelection() {
+    filename.field.hidden = picker.control.value !== manual;
+    const path = filename.field.hidden ? picker.control.value : 'content/posts/' + filename.control.value.trim();
+    edit.disabled = remove.disabled = !validArticlePath(path);
+  }
+  picker.control.onchange = filename.control.oninput = updateSelection;
+  updateSelection();
+  panel.append(picker.field,filename.field,status,row(edit,remove));
   try {
     const response = await fetch('https://api.github.com/repos/Gudu-Z/gudu.blog/contents/content/posts?ref=main',{credentials:'omit',cache:'no-store'});
-    if (!response.ok) return;
-    const list = node('datalist'); list.id='repo-files';
-    for (const entry of await response.json()) if (validArticlePath(entry.path)) list.append(new Option(entry.name,entry.name));
-    panel.append(list); filename.control.setAttribute('list',list.id);
-  } catch { status.textContent = '联网后可以输入文件名读取文章。'; }
-});
+    // An empty Git directory is absent from the tree after its last article is removed.
+    if (!response.ok && response.status !== 404) throw Error('读取失败');
+    const entries = response.ok ? await response.json() : [];
+    const paths = entries.filter(entry => entry.type === 'file' && validArticlePath(entry.path))
+      .map(entry => entry.path).sort((a,b) => a.localeCompare(b,'zh-CN'));
+    for (const path of paths) picker.control.add(new Option(path.split('/').pop(),path), picker.control.options.length - 1);
+    if (selectedPath && !picker.control.value) {
+      picker.control.value = paths.includes(selectedPath) ? selectedPath : manual;
+      filename.control.value = selectedPath.split('/').pop();
+      updateSelection();
+    }
+    status.textContent = paths.length ? 'Gudu-Z/gudu.blog · main' : '仓库中还没有文章。';
+  } catch {
+    if (!picker.control.value) picker.control.value = manual;
+    if (selectedPath && !filename.control.value) filename.control.value = selectedPath.split('/').pop();
+    updateSelection();
+    status.textContent = '暂时无法读取列表。可以输入文件名打开已有的本机草稿，或联网后重试。';
+  }
+}
+
+function reviewRemoval(path, text, sha) {
+  const panel = open('删除仓库文章');
+  let title = path.split('/').pop();
+  try {
+    const value = readArticle(text).fields.title;
+    if (typeof value === 'string' && value.trim()) title = value.trim();
+  } catch { /* A file with broken front matter can still be identified by its path and contents. */ }
+  const source = node('details');
+  source.append(node('summary','核对仓库中的 Markdown'),node('pre',text));
+  panel.append(node('strong',title),node('p',path + ' · 文件版本 ' + sha.slice(0,8)),
+    node('p','提交前会将这个版本的 Markdown 存入本机草稿箱，标为「下架留稿」。删除 PR 合并并部署后，博客会移除这篇文章，仓库里的图片和红石录像会保留。'),source);
+  const token = tokenField(panel);
+  const progress = node('p','');
+  progress.setAttribute('role','status');
+  const submit = action('创建删除 PR',async () => {
+    if (!navigator.onLine) throw Error('联网后才能创建删除 PR。');
+    const credential = token.value.trim();
+    if (!credential) throw Error('请先输入访问令牌。');
+    token.value = '';
+    progress.textContent = '正在核对仓库版本并创建删除 PR…';
+    let result;
+    try {
+      result = await deleteRepositoryArticle({path,title,expectedSha:sha,token:credential,onVerified:async () => {
+        try {
+          await retainRepositoryDraft(path,sha,title,text);
+        } catch (error) {
+          throw Error('无法将仓库原文存入本机草稿箱，已停止提交：' + error.message);
+        }
+        await list();
+      }});
+    } finally { progress.textContent = ''; }
+    const done = open('删除文章 PR');
+    const link = node('a','查看 PR #' + result.prNumber);
+    link.href = result.prUrl; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    done.append(link,node('p','仓库原文已存入本机草稿箱，标为「下架留稿」。可在 GitHub 审阅删除内容和构建结果。'));
+  },true);
+  const back = action('返回', async () => { await manageArticles(path); });
+  panel.append(row(back,submit),progress);
+  back.focus();
+}
 
 function conflicts(error, state) {
   const panel = open('远端文件已更改');
@@ -384,6 +472,14 @@ function conflicts(error, state) {
     draft.publish=state; changed(); await flush(); review();
   },true));
 }
+function tokenField(panel) {
+  const token=input('GitHub 细粒度令牌','','password'); token.control.autocomplete='off'; token.control.spellcheck=false;
+  const help = node('a','在 GitHub 设置此仓库的令牌');
+  help.href='https://github.com/settings/personal-access-tokens/new?name=Gudu+Writer&contents=write&pull_requests=write';
+  help.target='_blank'; help.rel='noopener noreferrer';
+  panel.append(token.field,help,node('p','选择仓库 gudu.blog，授予 Contents 和 Pull requests 读写权限。令牌仅用于本次提交。'));
+  return token.control;
+}
 function review() {
   const item = snapshot(), parsed = parseMarkdown(item.source,item.path), meta=parsed.attributes;
   const slug = slugOf();
@@ -398,16 +494,12 @@ function review() {
   const files = [{path:item.path,content:item.source},...item.attachments.map(a=>({path:a.path,content:a.blob}))];
   const paths=node('ul'); files.forEach(f=>paths.append(node('li',f.path))); panel.append(paths);
   const md=node('details'); md.append(node('summary','查看待提交的 Markdown'),node('pre',item.source)); panel.append(md);
-  const token=input('GitHub 细粒度令牌','','password'); token.control.autocomplete='off'; token.control.spellcheck=false;
-  const help = node('a','在 GitHub 设置此仓库的令牌');
-  help.href='https://github.com/settings/personal-access-tokens/new?name=Gudu+Writer&contents=write&pull_requests=write';
-  help.target='_blank'; help.rel='noopener noreferrer';
-  panel.append(token.field,help,node('p','选择仓库 gudu.blog，授予 Contents 和 Pull requests 读写权限。令牌仅用于本次提交。'));
+  const token = tokenField(panel);
   const status=node('p',''); status.setAttribute('role','status'); panel.append(status);
   panel.append(action(item.publish?.prNumber?'更新文章 PR':'创建文章 PR',async () => {
     if (!navigator.onLine) throw Error('当前离线，联网后可从这里提交。');
-    if (!token.control.value.trim()) throw Error('请先输入访问令牌。');
-    const credential=token.control.value.trim(); token.control.value='';
+    if (!token.value.trim()) throw Error('请先输入访问令牌。');
+    const credential=token.value.trim(); token.value='';
     await flush(); status.textContent='正在核对远端版本并提交文章…';
     const state={...draft.publish,base:{[item.path]:item.baseSha??null,...Object.fromEntries(item.attachments.map(a=>[a.path,a.baseSha??null])),...draft.publish?.base}};
     try {

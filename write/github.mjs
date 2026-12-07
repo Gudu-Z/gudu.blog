@@ -82,7 +82,7 @@ async function snapshot(request, commit) {
   const info = await request('/git/commits/' + commit);
   const tree = await request('/git/trees/' + info.tree.sha + '?recursive=1');
   if (tree.truncated) throw new Error('GitHub 未返回完整文件列表。请在 GitHub 上核对该分支。');
-  return { commit, tree: info.tree.sha, files: new Map(tree.tree.filter(e => e.type !== 'tree').map(e => [e.path, e])) };
+  return { commit, tree: info.tree.sha, parents: info.parents, files: new Map(tree.tree.filter(e => e.type !== 'tree').map(e => [e.path, e])) };
 }
 
 const fileSha = (snapshot, path) => snapshot.files.get(path)?.sha ?? null;
@@ -153,6 +153,82 @@ async function pulls(request, branch) {
   return (await request('/pulls?' + query))[0];
 }
 
+async function openArticlePull(request, branch, title, body) {
+  try {
+    return await request('/pulls', { method: 'POST', body: { title, body, head: branch, base: 'main' } });
+  } catch (error) {
+    if (error.status !== 422) throw error;
+    const existing = await pulls(request, branch);
+    if (existing?.state !== 'open') throw error;
+    return existing;
+  }
+}
+
+// A lost response can leave an unpublished branch behind. Before opening a
+// PR from it, verify that its entire diff is the deletion the user approved.
+async function verifyRemovalBranch(request, headSha, main, path, expectedSha) {
+  const head = await snapshot(request, headSha);
+  const parent = head.parents.length === 1 && head.parents[0].sha;
+  const unexpected = () => new Error('待提交的删除分支已有其他改动，请在 GitHub 上检查该分支。');
+  if (!parent || head.files.has(path)) throw unexpected();
+  let base = main;
+  if (parent !== main.commit) {
+    const compare = await request('/compare/' + parent + '...' + main.commit);
+    if (compare.merge_base_commit.sha !== parent) throw unexpected();
+    base = await snapshot(request, parent);
+  }
+  const removed = base.files.get(path);
+  if (removed?.type !== 'blob' || removed.mode !== '100644' || removed.sha !== expectedSha
+      || head.files.size !== base.files.size - 1) throw unexpected();
+  for (const [name, file] of head.files) {
+    if (!sameEntry(file, base.files.get(name))) throw unexpected();
+  }
+}
+
+export async function deleteRepositoryArticle({ path, expectedSha, title, token, onVerified, fetchImpl = fetch }) {
+  if (!token?.trim()) throw new Error('请填写本次提交的 GitHub 令牌。');
+  if (!validArticlePath(path) || !/^[a-f0-9]{40}$/.test(expectedSha)) throw new Error('请选择有效的仓库文章后再提交删除。');
+  const request = client(token.trim(), fetchImpl);
+  const mainRef = await request('/git/ref/heads/main');
+  const main = await snapshot(request, mainRef.object.sha);
+  const file = main.files.get(path);
+  if (!file) throw new Error('main 中已找不到这篇文章，请刷新文章列表。');
+  if (file.type !== 'blob' || file.mode !== '100644') throw new Error('远端文件类型不支持：' + path);
+  if (file.sha !== expectedSha) throw new Error('文章在 main 中已有新版本，请重新选择并核对后再提交删除。');
+  if (onVerified) await onVerified();
+
+  const firstBranch = 'write/delete-' + await gitBlobSha(path + '\0' + expectedSha);
+  let branch = firstBranch;
+  let pr = await pulls(request, branch);
+  for (let n = 2; pr?.state === 'closed'; n++) {
+    branch = firstBranch + '-' + n;
+    pr = await pulls(request, branch);
+  }
+  if (!pr) {
+    const refPath = '/git/ref/heads/' + branch;
+    let ref = await request(refPath, { optional: true });
+    const label = '删除文章：' + (title?.trim() || path.split('/').pop());
+    if (!ref) {
+      const tree = await request('/git/trees', { method: 'POST', body: {
+        base_tree: main.tree, tree: [{ path, mode: file.mode, type: file.type, sha: null }],
+      } });
+      const commit = await request('/git/commits', { method: 'POST', body: {
+        message: label, tree: tree.sha, parents: [main.commit],
+      } });
+      try {
+        await request('/git/refs', { method: 'POST', body: { ref: 'refs/heads/' + branch, sha: commit.sha } });
+      } catch (error) {
+        if (error.status !== 422) throw error;
+        ref = await request(refPath, { optional: true });
+        if (!ref) throw error;
+      }
+    }
+    if (ref) await verifyRemovalBranch(request, ref.object.sha, main, path, expectedSha);
+    pr = await openArticlePull(request, branch, label, '由写作室申请删除文章。\n\n文章源文件：' + path);
+  }
+  return { prUrl: pr.html_url, prNumber: pr.number };
+}
+
 export async function publishArticle({ token, draftId, title, files, state = {}, onState = async () => {}, fetchImpl = fetch }) {
   if (!token?.trim()) throw new Error('请填写本次提交的 GitHub 令牌。');
   if (!branchId.test(draftId) || !title?.trim()) throw new Error('草稿标识或文章标题无效。');
@@ -220,15 +296,7 @@ export async function publishArticle({ token, draftId, title, files, state = {},
   }
   current = { ...current, last: { ...current.last, ...wanted }, pending: {}, adopt: {} };
   await onState(current);
-  if (!pr) {
-    try {
-      pr = await request('/pulls', { method: 'POST', body: { title: title.trim(), body: '由离线写作工具提交。', head: branch, base: 'main' } });
-    } catch (error) {
-      if (error.status !== 422) throw error;
-      pr = await pulls(request, branch);
-      if (pr?.state !== 'open') throw error;
-    }
-  }
+  if (!pr) pr = await openArticlePull(request, branch, title.trim(), '由离线写作工具提交。');
   current = { ...current, prUrl: pr.html_url, prNumber: pr.number };
   await onState(current);
   return current;

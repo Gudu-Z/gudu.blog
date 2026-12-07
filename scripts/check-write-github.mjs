@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parse as yaml } from 'yaml';
 import { readFile } from 'node:fs/promises';
-import { GitHubConflict, acceptRemoteVersion, gitBlobSha, publishArticle, readArticle } from '../write/github.mjs';
+import { GitHubConflict, acceptRemoteVersion, deleteRepositoryArticle, gitBlobSha, publishArticle, readArticle } from '../write/github.mjs';
 
 const article = 'content/posts/machine.md';
 const photo = 'assets/posts/machine/machine.png';
@@ -59,7 +59,10 @@ async function mockRepo() {
         return sha ? response({ object: { sha } }) : response({}, 404);
       }
       if (p.startsWith('/git/trees/')) return response(trees.get(p.split('/').pop()));
-      if (p.startsWith('/git/commits/')) return response(commits.get(p.split('/').pop()));
+      if (p.startsWith('/git/commits/')) {
+        const info = commits.get(p.split('/').pop());
+        return response({ ...info, parents: info.parents.map(sha => ({ sha })) });
+      }
       if (p.startsWith('/git/blobs/')) return response({ content: blobs.get(p.split('/').pop()) });
       if (p.startsWith('/contents/')) return response({ sha: contents(refs.get('main'))[p.slice(10)] });
       if (p.startsWith('/compare/')) {
@@ -84,8 +87,8 @@ async function mockRepo() {
       if (p === '/git/commits') return response({ sha: commit(data.tree, data.parents) });
       if (p === '/git/refs' || p.startsWith('/git/refs/heads/')) {
         const name = data.ref?.slice('refs/heads/'.length) ?? p.slice('/git/refs/heads/'.length);
-        if (data.ref) assert.ok(!refs.has(name));
-        else {
+        if (data.ref && refs.has(name)) return response({ message: 'Reference already exists' }, 422);
+        if (!data.ref) {
           assert.equal(data.force, false);
           assert.ok(commits.get(data.sha).parents.includes(refs.get(name)));
         }
@@ -114,6 +117,70 @@ function session(repo) {
     },
   };
 }
+
+await test('article removal submits just the selected Markdown, survives lost responses, and keeps main and the attachments', async () => {
+  const repo = await mockRepo();
+  const path = 'content/posts/机械 记录.md';
+  await repo.edit('main', path, '准备撤下');
+  await repo.edit('main', article, '关联文章');
+  await repo.edit('main', photo, '共用插图');
+  const before = repo.contents(repo.refs.get('main'));
+  const request = { token: 'test-local', path, expectedSha: before[path], title: '机械记录', fetchImpl: repo.fetch };
+  repo.loseRefResponse = true;
+  await assert.rejects(deleteRepositoryArticle(request), /断网/);
+  const [branch] = [...repo.refs.keys()].filter(name => name.startsWith('write/delete-'));
+  const first = repo.refs.get(branch);
+  const expected = { ...before };
+  delete expected[path];
+  assert.deepEqual(repo.contents(first), expected);
+  assert.deepEqual(repo.contents(repo.refs.get('main')), before);
+  await repo.edit('main', article, '最新关联文章');
+  await assert.rejects(deleteRepositoryArticle({ ...request, fetchImpl: async (url, options) => {
+    const result = await repo.fetch(url, options);
+    if (url.endsWith('/pulls') && options.method === 'POST') throw Error('PR 回应丢失');
+    return result;
+  } }), /回应丢失/);
+  const result = await deleteRepositoryArticle(request);
+  assert.deepEqual(result, { prNumber: 17, prUrl: repo.pulls[0].html_url });
+  assert.equal(repo.pulls.length, 1);
+  assert.equal(repo.refs.get(branch), first);
+  assert.equal(repo.pulls[0].base, 'main');
+  assert.equal(repo.pulls[0].head, branch);
+  assert.ok(repo.pulls[0].body.includes(path));
+});
+
+await test('a failed local backup stops article removal before any GitHub write', async () => {
+  const repo = await mockRepo();
+  await repo.edit('main', article, '留稿原文');
+  const expectedSha = repo.contents(repo.refs.get('main'))[article];
+  await assert.rejects(deleteRepositoryArticle({
+    token: 'test-local', path: article, expectedSha,
+    onVerified: async () => { throw Error('本机空间不足'); },
+    fetchImpl: async (url, options) => {
+      assert.equal(options.method, 'GET');
+      return repo.fetch(url, options);
+    },
+  }), /本机空间不足/);
+  assert.equal(repo.refs.size, 1);
+});
+
+await test('article removal rejects stale versions, missing articles, invalid paths and an altered unpublished branch', async () => {
+  const repo = await mockRepo();
+  const request = { token: 'test-local', path: article, expectedSha: await gitBlobSha('旧版本'), fetchImpl: repo.fetch };
+  await assert.rejects(deleteRepositoryArticle(request), /找不到/);
+  await repo.edit('main', article, '新版本');
+  await assert.rejects(deleteRepositoryArticle(request), /已有新版本/);
+  await assert.rejects(deleteRepositoryArticle({...request,path:photo}), /有效的仓库文章/);
+  assert.equal(repo.refs.size, 1);
+  const latest = { ...request, expectedSha: repo.contents(repo.refs.get('main'))[article] };
+  repo.loseRefResponse = true;
+  await assert.rejects(deleteRepositoryArticle(latest), /断网/);
+  const [branch] = [...repo.refs.keys()].filter(name => name.startsWith('write/delete-'));
+  await repo.edit(branch, photo, '其他修改');
+  await assert.rejects(deleteRepositoryArticle(latest), /其他改动/);
+  assert.equal(repo.pulls.length, 0);
+  assert.equal(repo.contents(repo.refs.get('main'))[article], latest.expectedSha);
+});
 
 await test('a disconnected ref update resumes on one branch and one PR, including binary attachments', async () => {
   const repo = await mockRepo(), draft = session(repo);
