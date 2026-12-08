@@ -1,15 +1,7 @@
 // Exercise the normal dev server on a free loopback port in a disposable profile.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { once } from 'node:events';
-import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
-import { createInterface } from 'node:readline/promises';
-import { fileURLToPath } from 'node:url';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { withWriterBrowser } from './fixtures/writer-browser.mjs';
 
 // Install inside the disposable page. None of the manager's requests or
 // its test credential can leave the fixture.
@@ -63,66 +55,10 @@ function fixtureVersion(source) {
     base64: data.toString('base64') };
 }
 
-const chrome = process.env.CHROME_PATH || ['C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome', '/usr/bin/chromium'].find(existsSync);
-assert(chrome, 'Set CHROME_PATH to Chromium.');
-const server = spawn(process.execPath, [fileURLToPath(new URL('./serve.mjs', import.meta.url))],
-  { env: { ...process.env, PORT: '0' }, windowsHide: true, stdio: ['ignore','pipe','inherit'] });
-const output = createInterface({ input: server.stdout });
-const [line] = await once(output, 'line');
-const origin = 'http://127.0.0.1:' + line.match(/:(\d+)$/)[1];
-const parent = resolve(tmpdir()), profile = await mkdtemp(join(parent, 'gudu-write-check-'));
-const proc = spawn(chrome, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0',
-  '--enable-unsafe-swiftshader','--use-gl=angle','--use-angle=swiftshader',
-  '--disable-background-networking', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: ['ignore','ignore','pipe'] });
-const exited = once(proc, 'close');
-let ws, log = '';
-proc.stderr.on('data', chunk => { log = (log + chunk).slice(-16384); });
-try {
-  let address;
-  for (let i = 0; i < 120 && !address; i++) {
-    address = log.match(/DevTools listening on ws:\/\/([^/]+)/)?.[1];
-    if (!address) await sleep(100);
-  }
-  assert(address, log);
-  const [tab] = await (await fetch('http://' + address + '/json/list')).json();
-  ws = new WebSocket(tab.webSocketDebuggerUrl);
-  await once(ws, 'open');
-  const pending = new Map(), errors = [];
-  let serial = 0;
-  ws.onmessage = ({data}) => {
-    const message = JSON.parse(data);
-    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails);
-    pending.get(message.id)?.(message);
-    pending.delete(message.id);
-  };
-  function call(method, params = {}) {
-    return new Promise((done, reject) => {
-      const id = ++serial;
-      pending.set(id, message => message.error ? reject(new Error(message.error.message)) : done(message.result));
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-  async function evaluate(expression) {
-    const reply = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, timeout: 20000 });
-    if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
-    return reply.result.value;
-  }
-  async function until(expression, label) {
-    for (let i = 0; i < 160; i++) {
-      if (await evaluate(expression)) return;
-      await sleep(100);
-    }
-    const status = await evaluate("document.body.innerText.slice(-1800) + ' // ' + document.querySelector('iframe')?.contentDocument?.body?.innerText?.slice(-600)");
-    throw new Error(label + '\n' + status + '\n' + JSON.stringify(errors));
-  }
-  const input = (id, value) => evaluate(`document.querySelector('${id}').value=${JSON.stringify(value)}; document.querySelector('${id}').dispatchEvent(new Event('input',{bubbles:true}))`);
-  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+await withWriterBrowser(async ({ origin, openPage }) => {
+  const { call, evaluate, until, click, input, errors } = await openPage();
   const loaded = "document.querySelector('#saved')?.textContent.includes('已保存')";
   const emptyLibrary = "document.querySelector('#saved')?.textContent === '输入后自动保存' && document.querySelector('#draft-count').textContent === '0'";
-  await call('Runtime.enable');
-  await call('Network.enable');
   await call('Emulation.setDeviceMetricsOverride', {width:1024,height:768,deviceScaleFactor:1,mobile:false});
   await call('Page.navigate', {url:origin+'/write/'});
   await until(emptyLibrary, 'Empty editor before first edit');
@@ -309,13 +245,4 @@ try {
   assert.equal(await evaluate("document.querySelector('#body').value.trim()"), '仓库正文\n\n重新核对的 **Markdown**。');
   assert.deepEqual(errors, []);
   console.log('Writer verified at 1024px and 390px: preview, attachments, offline reload and 3D replay, backup restore, conflicting saves, local draft deletion and repository removals retained offline.');
-} finally {
-  ws?.close();
-  proc.kill();
-  server.kill();
-  output.close();
-  await exited;
-  if (dirname(resolve(profile)) === parent && basename(profile).startsWith('gudu-write-check-')) {
-    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  }
-}
+});

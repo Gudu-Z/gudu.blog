@@ -32,8 +32,8 @@ function base64(data) {
 }
 
 function client(token, fetchImpl) {
-  return async function request(path, { method = 'GET', body, optional = false } = {}) {
-    const headers = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+  return async function request(path, { method = 'GET', body, optional = false, raw = false } = {}) {
+    const headers = { Accept: raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
     if (token) headers.Authorization = 'Bearer ' + token;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const response = await fetchImpl(api + path, {
@@ -41,6 +41,7 @@ function client(token, fetchImpl) {
       cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
     });
     if (optional && response.status === 404) return null;
+    if (response.ok && raw) return response.blob();
     const json = await response.json();
     if (response.ok) return json;
     const error = new Error('GitHub (' + response.status + ') ' + (json.message || response.statusText));
@@ -48,6 +49,8 @@ function client(token, fetchImpl) {
     throw error;
   };
 }
+
+export { client as repositoryClient, base64 as encodeBase64 };
 
 async function readTextBlob(request, sha) {
   const blob = await request('/git/blobs/' + sha);

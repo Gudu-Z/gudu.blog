@@ -155,6 +155,9 @@ footer {
   display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 34px;
   padding: 4px 18px; border-top: var(--edge); background: var(--panel); color: var(--muted); font: 11px/1.45 var(--mono);
 }
+#sync-details { padding: 3px 5px; color: inherit; font: inherit; }
+#sync-details[hidden] { display: none; }
+#sync-details:is(:hover, :focus-visible) { color: var(--signal); }
 body[data-mode=edit] .preview-pane, body[data-mode=preview] .edit-pane, body.hide-library #library, #scrim { display: none; }
 
 dialog {
