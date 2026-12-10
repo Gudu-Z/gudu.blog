@@ -1,0 +1,18 @@
+{
+  "format": "gudu-writer-drafts",
+  "version": 1,
+  "drafts": [
+    {
+      "id": "05491798-9df1-473e-837b-9b4a155e0f5a",
+      "title": "红石笔记 - 总序",
+      "path": "content/posts/note-2026-12-10-05491.md",
+      "updatedAt": 1796900953854,
+      "baseSha": null,
+      "publish": null,
+      "removalSourceSha": null,
+      "sourceSha": "a3ef1ba43859384c3455d7a5c3aead2f2a283759",
+      "attachments": [],
+      "version": "c37dee82d778a0808e6c30ad10bcd369637aba4d"
+    }
+  ]
+}
