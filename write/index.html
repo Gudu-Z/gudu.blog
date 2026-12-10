@@ -35,11 +35,11 @@
     </div>
   </header>
   <div class="workspace" inert>
-    <aside id="library" aria-label="本机草稿">
+    <aside id="library" aria-label="草稿箱">
       <div class="library-heading"><h2>草稿箱</h2><span id="draft-count"></span></div>
       <button class="new-draft" id="new" data-icon="plus">新建文章</button>
       <nav aria-label="草稿列表" id="draft-list"></nav>
-      <div class="file-actions"><button id="import" data-icon="folder">导入文件</button><button id="remote" data-icon="branch">管理仓库文章</button><button id="backup" data-icon="download">导出草稿包</button></div>
+      <div class="file-actions"><button id="draft-sync" data-icon="sync">草稿同步</button><button id="import" data-icon="folder">导入文件</button><button id="remote" data-icon="branch">管理仓库文章</button><button id="backup" data-icon="download">导出草稿包</button></div>
       <div class="offline"><i id="offline-dot"></i><span id="offline-state" role="status">准备离线资源…</span></div>
     </aside>
     <button id="scrim" aria-label="关闭草稿列表" tabindex="-1"></button>
@@ -58,7 +58,7 @@
         </section>
         <section class="preview-pane" aria-label="文章预览"><div class="pane-label"><span><i></i> 文章预览</span></div><p id="preview-error" role="status" hidden></p><iframe id="preview" src="./preview.html" title="文章实时预览" referrerpolicy="no-referrer"></iframe></section>
       </div>
-      <footer><span id="saved" role="status">读取本机草稿…</span><span id="net"></span></footer>
+      <footer><span id="saved" role="status">读取本机草稿…</span><button id="sync-details" aria-label="查看草稿同步设置" hidden><span id="sync-status" role="status"></span></button><span id="net"></span></footer>
     </main>
   </div>
   <input id="file-input" type="file" accept=".md,.markdown,.zip" hidden>

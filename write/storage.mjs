@@ -24,14 +24,16 @@ export function newDraft(source = '', path = '') {
   return { id: crypto.randomUUID(), title: '', path, source, attachments: [], baseSha: null, publish: null, revision: 0, updatedAt: 0 };
 }
 
-export function validateDraft(draft) {
+export function validateDraft(draft, allowPointers = false) {
   if (!draft || typeof draft.id !== 'string' || !draft.id || typeof draft.source !== 'string'
       || (draft.path !== '' && !validArticlePath(draft.path)) || !Array.isArray(draft.attachments)) {
     throw new Error('草稿或文章路径无效。');
   }
   const seen = new Set();
   for (const asset of draft.attachments) {
-    if (!validAttachmentPath(asset.path) || !(asset.blob instanceof Blob)) throw new Error('附件路径或数据无效：' + asset.path);
+    const pointer = allowPointers && /^[a-f0-9]{40}$/.test(asset.sha) && typeof asset.type === 'string'
+      && Number.isSafeInteger(asset.size) && asset.size >= 0;
+    if (!validAttachmentPath(asset.path) || (!(asset.blob instanceof Blob) && !pointer)) throw new Error('附件路径或数据无效：' + asset.path);
     const key = asset.path.normalize('NFC').toLowerCase();
     if (seen.has(key)) throw new Error('附件路径重复：' + asset.path);
     seen.add(key);
@@ -39,17 +41,19 @@ export function validateDraft(draft) {
 }
 
 let connection;
-// Each association is made only after a successful read or committed write.
-// Changing the text should never rewrite the bytes of the same photographs.
 const storedBlobs = new WeakMap();
 
 function database() {
   if (!connection) connection = new Promise((resolve, reject) => {
-    const request = indexedDB.open('gudu-offline-writer', 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('drafts', { keyPath: 'id' });
-      request.result.createObjectStore('assets', { keyPath: ['draftId', 'path'] })
-        .createIndex('draftId', 'draftId');
+    const request = indexedDB.open('gudu-offline-writer', 2);
+    request.onupgradeneeded = event => {
+      const db = request.result;
+      if (event.oldVersion < 1) {
+        db.createObjectStore('drafts', { keyPath: 'id' });
+        db.createObjectStore('assets', { keyPath: ['draftId', 'path'] }).createIndex('draftId', 'draftId');
+      }
+      db.createObjectStore('sync');
+      request.transaction.objectStore('drafts').createIndex('pending', 'pending');
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -62,111 +66,130 @@ function database() {
   return connection;
 }
 
-async function transaction(mode, work) {
-  const db = await database();
+export function resultOf(request) {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(['drafts', 'assets'], mode, mode === 'readwrite' ? { durability: 'strict' } : undefined);
-    let result, error;
-    tx.oncomplete = () => resolve(result);
-    tx.onabort = () => reject(error ?? tx.error ?? new Error('草稿保存已中断。'));
-    const fail = cause => { error = cause; tx.abort(); };
-    try { work(tx.objectStore('drafts'), tx.objectStore('assets'), value => { result = value; }, fail); }
-    catch (cause) { fail(cause); }
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
   });
 }
 
-function conflict() {
+// Callers await only requests on this transaction. Network IO and hashing must
+// finish outside it, before acquiring the local revision for replacement.
+export async function draftTransaction(mode, work) {
+  const db = await database();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['drafts','assets','sync'], mode, mode === 'readwrite' ? { durability: 'strict' } : undefined);
+    let value, cause;
+    tx.oncomplete = () => resolve(value);
+    tx.onabort = () => reject(cause ?? tx.error ?? new Error('草稿保存已中断。'));
+    Promise.resolve(work({drafts:tx.objectStore('drafts'), assets:tx.objectStore('assets'), sync:tx.objectStore('sync')}))
+      .then(result => { value = result; }, error => {
+        cause = error;
+        try { tx.abort(); } catch { reject(error); }
+      });
+  });
+}
+
+export function draftConflict() {
   return Object.assign(new Error('这篇草稿已在另一个窗口修改或移除，请重新打开，或把当前内容另存为新草稿。'), { code: 'CONFLICT' });
 }
 
 export function listDrafts() {
-  return transaction('readonly', (drafts, assets, done) => {
-    const request = drafts.getAll();
-    request.onsuccess = () => done(request.result.map(({ id, path, title, updatedAt, revision, removalSourceSha }) =>
-      ({ id, path, title: title || '未命名文章', updatedAt, revision, removalSourceSha })).sort((a, b) => b.updatedAt - a.updatedAt));
+  return draftTransaction('readonly', async ({drafts}) => (await resultOf(drafts.getAll()))
+    .filter(draft => !draft.deleted).map(({ id, path, title, updatedAt, revision, removalSourceSha, evicted, pending, attachments }) => ({
+      id, path, title: title || '未命名文章', updatedAt, revision, removalSourceSha, evicted: !!evicted, pending: !!pending,
+      cached: !evicted && attachments.every(asset => !!asset.key),
+    })).sort((a,b) => b.updatedAt - a.updatedAt));
+}
+
+export function draftFields(draft) {
+  const { id, title, path, source, baseSha, publish, removalSourceSha, revision, updatedAt } = draft;
+  return { id, title, path, source, baseSha, publish, removalSourceSha, revision, updatedAt };
+}
+
+export async function readEditorDraft({assets}, record) {
+  if (!record || record.deleted || record.evicted) return null;
+  let bytes = [];
+  if (record.attachments.some(asset => asset.key)) bytes = await resultOf(assets.index('draftId').getAll(record.id));
+  const byPath = new Map(bytes.map(asset => [asset.path, asset]));
+  const attachments = record.attachments.map(({key, ...meta}) => {
+    if (!key) return meta;
+    const item = byPath.get(meta.path);
+    if (item?.key !== key || !(item.blob instanceof Blob)) throw new Error('本机缺少草稿附件：' + meta.path);
+    storedBlobs.set(item.blob, key);
+    return {...meta, blob:item.blob};
   });
+  return {...draftFields(record), attachments};
 }
 
 export function getDraft(id) {
-  return transaction('readonly', (drafts, assets, done, fail) => {
-    const request = drafts.get(id);
-    request.onsuccess = () => {
-      const draft = request.result;
-      if (!draft) { done(null); return; }
-      const bytes = assets.index('draftId').getAll(id);
-      bytes.onsuccess = () => {
-        const byPath = new Map(bytes.result.map(asset => [asset.path, asset]));
-        for (const asset of draft.attachments) {
-          const stored = byPath.get(asset.path);
-          if (!stored) { fail(new Error('本机缺少草稿附件：' + asset.path)); return; }
-          asset.blob = stored.blob;
-          storedBlobs.set(asset.blob, stored.key);
-          delete asset.key;
-        }
-        done(draft);
-      };
-    };
+  return draftTransaction('readonly', async stores => readEditorDraft(stores, await resultOf(stores.drafts.get(id))));
+}
+
+export function removeDraftRecord({drafts,assets}, record) {
+  if (!record) return;
+  for (const item of record.attachments) if (item.key) assets.delete([record.id,item.path]);
+  drafts.delete(record.id);
+}
+
+// Preserve unchanged local blob bytes on ordinary keystrokes, including a
+// newer cached copy that arrived after a pointer-only draft entered the editor.
+function saveAttachments({assets}, previous, draft) {
+  const old = new Map(previous?.attachments.map(asset => [asset.path,asset]) ?? []);
+  const pointers = draft.attachments.map(({blob, ...meta}) => {
+    const existing = old.get(meta.path);
+    old.delete(meta.path);
+    if (!blob) {
+      if (existing?.sha === meta.sha) return {...meta,key:existing.key};
+      if (existing?.key) assets.delete([draft.id,meta.path]);
+      return meta;
+    }
+    if (existing?.key && storedBlobs.get(blob) === existing.key) return {...existing,baseSha:meta.baseSha};
+    const key = crypto.randomUUID();
+    assets.put({draftId:draft.id,path:meta.path,key,blob});
+    return {path:meta.path,baseSha:meta.baseSha,key};
   });
+  for (const item of old.values()) if (item.key) assets.delete([draft.id,item.path]);
+  return pointers;
 }
 
 export async function saveDraft(draft) {
-  validateDraft(draft);
-  // Snapshot fields before opening IndexedDB, even while the editor keeps typing.
-  const { attachments, ...fields } = draft;
-  const record = structuredClone(fields);
-  const payloads = attachments.map(({ blob, ...meta }) => ({ blob, meta: structuredClone(meta) }));
-  record.revision = draft.revision + 1;
-  record.updatedAt = Date.now();
-  await transaction('readwrite', (drafts, assets, done, fail) => {
-    const request = drafts.get(record.id);
-    request.onsuccess = () => {
-      const previous = request.result;
-      if ((previous?.revision ?? 0) !== record.revision - 1) { fail(conflict()); return; }
-      const old = new Map(previous?.attachments.map(asset => [asset.path, asset]) ?? []);
-      record.attachments = payloads.map(({ blob, meta }) => {
-        const existing = old.get(meta.path);
-        old.delete(meta.path);
-        const key = existing?.key && storedBlobs.get(blob) === existing.key ? existing.key : crypto.randomUUID();
-        if (key !== existing?.key) assets.put({ draftId: record.id, path: meta.path, key, blob });
-        return { ...meta, key };
-      });
-      for (const path of old.keys()) assets.delete([record.id, path]);
-      drafts.put(record);
-      done();
-    };
+  validateDraft(draft,true);
+  const fields = structuredClone(draftFields(draft));
+  const incoming = {...fields, attachments:draft.attachments.map(({blob,...meta}) => ({...structuredClone(meta),blob}))};
+  const record = await draftTransaction('readwrite', async stores => {
+    const previous = await resultOf(stores.drafts.get(incoming.id));
+    if (previous?.deleted || previous?.evicted || (previous?.revision ?? 0) !== incoming.revision) throw draftConflict();
+    const settings = await resultOf(stores.sync.get('settings'));
+    const record = {...previous, ...fields, revision:fields.revision + 1, updatedAt:Date.now(),
+      attachments:saveAttachments(stores,previous,incoming), pending:settings?.initialized ? 1 : 0};
+    stores.drafts.put(record);
+    return record;
   });
-  return { ...record, attachments: payloads.map(({ blob, meta }, index) => {
-    storedBlobs.set(blob, record.attachments[index].key);
-    return { ...meta, blob };
-  }) };
+  incoming.attachments.forEach(({blob},index) => { if (blob) storedBlobs.set(blob,record.attachments[index].key); });
+  return {...draftFields(record),attachments:incoming.attachments};
 }
 
-// Read and insert in one transaction: retries and simultaneous tabs share the
-// same intact copy, and a previous copy that the author edited is kept.
 export function retainRepositoryDraft(path, sha, title, source) {
-  const record = { ...newDraft(source, path), title, removalSourceSha: sha, updatedAt: Date.now(), revision: 1 };
+  const record = {...newDraft(source,path), title, removalSourceSha:sha, updatedAt:Date.now(), revision:1};
   validateDraft(record);
-  return transaction('readwrite', (drafts, assets, done) => {
-    const request = drafts.getAll();
-    request.onsuccess = () => {
-      const existing = request.result.find(item => item.path === path && item.removalSourceSha === sha
-        && item.source === source && !item.baseSha && !item.publish && !item.attachments.length);
-      if (existing) { done(existing.id); return; }
-      drafts.add(record);
-      done(record.id);
-    };
+  return draftTransaction('readwrite', async ({drafts,sync}) => {
+    const existing = (await resultOf(drafts.getAll())).find(item => !item.deleted && item.path === path && item.removalSourceSha === sha
+      && item.source === source && !item.baseSha && !item.publish && !item.attachments.length);
+    if (existing) return existing.id;
+    record.pending = (await resultOf(sync.get('settings')))?.initialized ? 1 : 0;
+    drafts.add(record);
+    return record.id;
   });
 }
 
 export function deleteDraft(id, revision) {
-  return transaction('readwrite', (drafts, assets, done, fail) => {
-    const request = drafts.get(id);
-    request.onsuccess = () => {
-      const current = request.result;
-      if (!current || current.revision !== revision) { fail(conflict()); return; }
-      for (const { path } of current.attachments) assets.delete([id, path]);
-      drafts.delete(id);
-      done();
-    };
+  return draftTransaction('readwrite', async stores => {
+    const current = await resultOf(stores.drafts.get(id));
+    if (!current || current.deleted || current.revision !== revision) throw draftConflict();
+    removeDraftRecord(stores,current);
+    if (current.base || current.attempt) {
+      stores.drafts.put({id,revision:revision + 1,base:current.base,attempt:current.attempt,deleted:true,attachments:[],pending:1});
+    }
   });
 }

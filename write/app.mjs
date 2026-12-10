@@ -6,11 +6,14 @@ import { prepareOffline, showPreview, cacheScene, isSceneCached } from './offlin
 import { publishArticle, deleteRepositoryArticle, readArticle as readRemote, acceptRemoteVersion, GitHubConflict } from './github.mjs';
 import { node, notify, open, input, choose, row, action } from './dialogs.mjs';
 import { sceneIds, categories as catalog } from './resources.mjs';
+import { draftSyncUI } from './draft-sync-ui.mjs';
+import { cacheDraft, evictDraft } from './sync-engine.mjs';
 
 const $ = id => document.getElementById(id);
 const editor = $('body'), titleBox = $('title');
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const icons = {
+  sync: 'M4 11a8 8 0 0 1 14-4l2 2m0-5v5h-5 M20 13a8 8 0 0 1-14 4l-2-2m0 5v-5h5',
   sidebar: 'M3 4h18v16H3z M9 4v16', file: 'M5 3h9l5 5v13H5z M14 3v6h5',
   branch: 'M6 7v10 M6 13q11 0 11-7 M6 3a2 2 0 1 0 .01 0 M6 17a2 2 0 1 0 .01 0 M17 2a2 2 0 1 0 .01 0',
   plus: 'M12 5v14 M5 12h14', folder: 'M3 7V5h7l2 2h9v12H3z',
@@ -30,6 +33,9 @@ const time = stamp => new Date(stamp).toLocaleTimeString('zh-CN',{hour:'2-digit'
 const localKey = 'gudu-writer-current';
 const currentId = () => { try { return localStorage.getItem(localKey); } catch { return null; } };
 let draft, fields, dirty = 0, saved = 0, saving, saveTimer, previewTimer, composing = false;
+let deferredSync;
+let renderedList;
+const cloud = draftSyncUI({ flush, reset: () => activate(fresh(), { blank: true }), refresh: refreshAfterSync });
 const categories = catalog.map(c => c.name);
 const narrow = matchMedia('(max-width:720px)'), drawer = matchMedia('(max-width:960px)');
 // Keep the insertion tools above the iOS keyboard as Safari changes its visual viewport.
@@ -81,7 +87,7 @@ function renderPreview() {
   try {
     const content = editor.value.trim() ? parseMarkdown(snapshot().source, draft.path).html : '';
     showPreview($('preview'), {
-      html: content, title: titleBox.value || '未命名文章', attachments: draft.attachments,
+      html: content, title: titleBox.value || '未命名文章', attachments: draft.attachments.filter(a => a.blob),
       meta: { category: fields.category, date: fields.date, deck: fields.excerpt || fields.summary || '' },
     });
     err.hidden = true;
@@ -89,22 +95,33 @@ function renderPreview() {
 }
 function changed() {
   dirty++; viewHeader();
+  cloud.edited();
   $('saved').textContent = '正在保存…';
   clearTimeout(saveTimer); saveTimer = setTimeout(run(flush),350);
   clearTimeout(previewTimer); if (!composing) previewTimer = setTimeout(renderPreview,220);
 }
-async function list() {
-  const entries = await listDrafts();
+async function list(entries) {
+  entries ??= await listDrafts();
+  const signature = JSON.stringify([draft?.id, cloud.settings.initialized, entries]);
+  if (renderedList === signature) return;
+  renderedList = signature;
   $('draft-count').textContent = String(entries.length);
   const nodes = entries.map(item => {
     const row = node('div',null,'draft-row');
     const b = node('button',null,'draft');
     b.setAttribute('aria-current',String(item.id === draft?.id));
     const date = new Date(item.updatedAt).toLocaleDateString('zh-CN');
-    b.append(node('strong',item.title || '未命名文章'),node('small',(item.removalSourceSha ? '下架留稿 · ' : '') + date + ' · ' + time(item.updatedAt)));
-    b.onclick = run(async () => { await flush(); const next = await getDraft(item.id); if (next) await activate(next); });
-    const remove = node('button','删除','draft-delete');
-    remove.setAttribute('aria-label','删除草稿「'+item.title+'」');
+    const labels = [item.removalSourceSha && '下架留稿', item.pending && '待同步', item.evicted ? '仅云端' : item.cached === false && '附件待下载', date, time(item.updatedAt)];
+    b.append(node('strong',item.title || '未命名文章'),node('small',labels.filter(Boolean).join(' · ')));
+    b.onclick = run(async () => {
+      await flush();
+      const current = draft, version = dirty;
+      const next = await openStored(item.id);
+      if (next && draft === current && dirty === version) await activate(next);
+    });
+    const label = cloud.settings.initialized ? '管理' : '删除';
+    const remove = node('button',label,'draft-delete');
+    remove.setAttribute('aria-label',label+'草稿「'+item.title+'」');
     remove.onclick = run(() => confirmDraftRemoval(item));
     row.append(b,remove);
     return row;
@@ -118,7 +135,35 @@ async function confirmDraftRemoval(item) {
     if (draft.id !== item.id) throw Error('当前草稿已切换，请重新选择要删除的草稿。');
   }
   const revision = active ? draft.revision : item.revision;
-  const title = active ? draft.title || '未命名文章' : item.title;
+  const title = active ? titleBox.value || '未命名文章' : item.title;
+  if (cloud.settings.initialized) {
+    const panel = open('管理草稿');
+    panel.append(node('strong', title));
+    if (!item.cached) panel.append(action('下载供离线', async () => {
+      const next = await downloadDraft(item.id);
+      if (draft.id === item.id) await activate(next);
+      else await list();
+      notify('正文和附件已保存到此设备。');
+      return true;
+    }));
+    if (!item.evicted && !item.pending) panel.append(action('仅移除本机副本', async () => {
+      await evictDraft(item.id, revision);
+      if (draft.id === item.id) await activate(fresh(), { blank: true });
+      else await list();
+      return true;
+    }));
+    panel.append(node('p','仅移除本机副本可释放空间，之后仍可从云端下载。从所有设备删除会在同步后移除远端草稿和其他设备上的副本。Git 历史会保留。'),
+      action('取消', () => true),
+      action('从所有设备删除', async () => {
+        await deleteDraft(item.id, revision);
+        cloud.edited();
+        if (draft.id === item.id) await activate(fresh(), { blank: true });
+        else await list();
+        notify('已在本机删除，将在同步时更新其他设备。');
+        return true;
+      }));
+    return;
+  }
   const panel = open('删除本机草稿');
   const cancel = action('取消', () => true);
   panel.append(
@@ -153,6 +198,7 @@ async function flush() {
       try {
         const result = await saveDraft(item);
         draft.revision = result.revision; draft.updatedAt = result.updatedAt;
+        draft.title = result.title;
         saved = version;
       } catch (err) {
         $('saved').textContent = '尚未保存 · 可导出草稿包';
@@ -164,16 +210,17 @@ async function flush() {
     }
     try { localStorage.setItem(localKey,draft.id); } catch {}
     $('saved').textContent = '已保存到此设备 · '+time(draft.updatedAt);
+    cloud.edited();
     await list();
   })();
   try { await saving; } finally { saving = null; }
 }
-async function activate(item, { blank = false } = {}) {
+async function activate(item, { blank = false, keepDrawer = false } = {}) {
   const parsed = readArticle(item.source);
   draft = item; fields = parsed.fields;
   editor.value = parsed.body; titleBox.value = fields.title ?? '';
   dirty = item.revision || blank ? 0 : 1; saved = 0;
-  if (drawer.matches) library(false);
+  if (!keepDrawer && drawer.matches) library(false);
   viewHeader(); renderPreview();
   if (dirty) await flush();
   else {
@@ -181,6 +228,74 @@ async function activate(item, { blank = false } = {}) {
     if (!blank) { try { localStorage.setItem(localKey,draft.id); } catch {} }
     await list();
   }
+}
+async function downloadDraft(id) {
+  if (!cloud.client || !navigator.onLine) throw Error('下载草稿附件需要联网，并在「草稿同步」中授权。');
+  const item = await cacheDraft(id, cloud.client);
+  if (!item) throw Error('这篇草稿已被移除，请重新打开草稿箱。');
+  return item;
+}
+async function openStored(id) {
+  const item = await getDraft(id);
+  if (item && item.attachments.every(a => a.blob)) return item;
+  if (item && (!cloud.client || !navigator.onLine)) return item;
+  try { return await downloadDraft(id); }
+  catch (error) {
+    if (!item) throw error;
+    notify('已打开正文。附件暂未下载：' + error.message);
+    return item;
+  }
+}
+async function completeAttachments() {
+  if (!draft.attachments.some(a => !a.blob)) return;
+  await flush();
+  const selected = draft, next = await downloadDraft(selected.id);
+  if (draft !== selected || draft.revision !== next.revision || dirty !== saved) throw Error('草稿刚发生变化，请重新打开后再试。');
+  draft.attachments = next.attachments;
+  renderPreview();
+}
+async function refreshAfterSync(result) {
+  const sheet = $('sheet');
+  if (sheet.open && !$('sync-now') && !$('sync-connect')) {
+    if (!deferredSync) {
+      deferredSync = { changed: true, conflicts: [] };
+      sheet.addEventListener('close', run(async () => {
+        const pending = deferredSync;
+        deferredSync = null;
+        await refreshAfterSync(pending);
+      }), { once: true });
+    }
+    deferredSync.conflicts.push(...result.conflicts);
+    return;
+  }
+  const current = draft, version = dirty;
+  const conflict = result.conflicts.find(entry => entry.id === current?.id);
+  const id = conflict?.copyId || current?.id;
+  const entries = await listDrafts();
+  const selected = entries.find(entry => entry.id === id);
+  if (selected && selected.id === current?.id && selected.revision === current.revision && !current.attachments.some(a => !a.blob)) {
+    await list(entries);
+    return;
+  }
+  if (current?.revision && !composing && dirty === saved && !saving) {
+    let next = await getDraft(id);
+    let hydrated = false;
+    if (next?.attachments.some(a => !a.blob) && cloud.client && navigator.onLine) {
+      try { next = await cacheDraft(id, cloud.client); hydrated = true; }
+      catch (error) { notify('正文已同步，附件暂未下载：' + error.message); }
+    }
+    if (sheet.open && !$('sync-now') && !$('sync-connect')) return refreshAfterSync(result);
+    if (draft === current && version === dirty && dirty === saved && !composing && !saving) {
+      if (!next) { await activate(fresh(), { blank: true, keepDrawer: true }); return; }
+      if (hydrated || next.id !== current.id || next.revision !== current.revision) {
+        const start = editor.selectionStart, end = editor.selectionEnd, scroll = editor.scrollTop;
+        await activate(next, { keepDrawer: true });
+        if (draft === next) { editor.setSelectionRange(start,end); editor.scrollTop = scroll; }
+        return;
+      }
+    }
+  }
+  await list();
 }
 editor.oninput = titleBox.oninput = changed;
 for (const box of [editor,titleBox]) {
@@ -264,11 +379,12 @@ function scenes() {
   async function cacheStatus() {
     const id = scene.control.value.trim();
     if (!ID.test(id)) { progress.textContent = ''; return; }
-    const ready = await isSceneCached(id,draft.attachments);
+    const ready = await isSceneCached(id,draft.attachments.filter(a => a.blob));
     if (id === scene.control.value.trim()) progress.textContent = ready ? '此场景可离线试播。' : '完整离线试播需要先下载场景和共享材质。';
   }
   scene.control.addEventListener('change',run(cacheStatus));
   const download = action('下载供离线预览',async () => {
+    await completeAttachments();
     await prepareOffline();
     await cacheScene(scene.control.value.trim(),draft.attachments,message=>{progress.textContent=message;});
     await cacheStatus(); renderPreview();
@@ -318,7 +434,10 @@ $('file-input').onchange = run(async event => {
   const file = event.target.files[0]; event.target.value='';
   if (!file) return;
   await flush();
-  if (/\.zip$/i.test(file.name)) { await activate(await importDraft(file)); return; }
+  if (/\.zip$/i.test(file.name)) {
+    const imported = await importDraft(file);
+    await flush(); await activate(imported); return;
+  }
   const path = 'content/posts/'+file.name;
   if (!validArticlePath(path)) throw Error('请选择 Markdown 文件或导出的草稿 ZIP。');
   let source = await file.text();
@@ -326,9 +445,10 @@ $('file-input').onchange = run(async event => {
     const seed = fresh();
     source = createArticle({...readArticle(seed.source).fields,title:file.name.replace(/\.(?:md|markdown)$/i,'')},source);
   }
-  await activate(newDraft(source,path));
+  await flush(); await activate(newDraft(source,path));
 });
 $('backup').onclick = run(async () => {
+  await completeAttachments();
   const item = snapshot(), panel = open('导出草稿包');
   panel.append(node('p','包含文章源文件和本地附件，可以保存到「文件」或在另一台设备导入。'));
   const url = URL.createObjectURL(await exportDraft(item));
@@ -359,7 +479,7 @@ async function manageArticles(selectedPath = '') {
   const edit = action('打开编辑', async () => {
     const path = selected();
     const same = (await listDrafts()).find(item => item.path === path && !item.removalSourceSha);
-    const local = same && await getDraft(same.id);
+    const local = same && await openStored(same.id);
     if (local) {
       await activate(local);
       notify('已打开本机已有的草稿。');
@@ -429,6 +549,7 @@ function reviewRemoval(path, text, sha) {
       result = await deleteRepositoryArticle({path,title,expectedSha:sha,token:credential,onVerified:async () => {
         try {
           await retainRepositoryDraft(path,sha,title,text);
+          cloud.edited();
         } catch (error) {
           throw Error('无法将仓库原文存入本机草稿箱，已停止提交：' + error.message);
         }
@@ -500,33 +621,38 @@ function review() {
     if (!navigator.onLine) throw Error('当前离线，联网后可从这里提交。');
     if (!token.value.trim()) throw Error('请先输入访问令牌。');
     const credential=token.value.trim(); token.value='';
-    await flush(); status.textContent='正在核对远端版本并提交文章…';
+    const checkTarget = () => {
+      if (draft.id !== item.id) throw Error('当前草稿已切换，请在原草稿上重新核对提交。');
+    };
+    await flush(); checkTarget(); status.textContent='正在核对远端版本并提交文章…';
     const state={...draft.publish,base:{[item.path]:item.baseSha??null,...Object.fromEntries(item.attachments.map(a=>[a.path,a.baseSha??null])),...draft.publish?.base}};
     try {
       const result=await publishArticle({token:credential,draftId:item.id,title:meta.title,files,state,onState:async next=>{
-        draft.publish=structuredClone(next); changed(); await flush();
+        checkTarget(); draft.publish=structuredClone(next); changed(); await flush(); checkTarget();
       }});
       const done=open('PR 已提交'), link=node('a','在 GitHub 查看 PR #'+result.prNumber);
       link.href=result.prUrl; link.target='_blank'; link.rel='noopener noreferrer';
       done.append(link,node('p','可在这里继续写，下一次提交会更新这篇文章的 PR。'));
     } catch (error) {
       status.textContent='';
-      if (error instanceof GitHubConflict) conflicts(error,error.state);
+      if (error instanceof GitHubConflict) { checkTarget(); conflicts(error,error.state); }
       else throw error;
     }
   },true));
 }
-$('review').onclick=run(async()=>{await flush();review();});
+$('review').onclick=run(async()=>{await completeAttachments();await flush();review();});
 
 async function openLastDraft() {
   const entries = await listDrafts();
-  const prior = entries.find(entry => entry.id === currentId()) ?? entries[0];
+  const prior = entries.find(entry => entry.id === currentId() && !entry.evicted) ?? entries.find(entry => !entry.evicted);
   const item = prior && await getDraft(prior.id);
   await activate(item || fresh(), { blank: !item });
 }
 async function initialize() {
   try {
     await openLastDraft();
+    await cloud.initialize();
+    await list();
   } catch (error) {
     if (!draft) {
       draft=fresh(); fields=readArticle(draft.source).fields;
