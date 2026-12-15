@@ -7,6 +7,7 @@ import { dayColor, dayPaper, nightSky } from './day-palette.mjs';
 const root = new URL('../', import.meta.url);
 const read = path => readFile(new URL(path, root), 'utf8');
 const source = await read('js/site-theme.js');
+const pageLens = await read('js/page-lens.js');
 const cssFiles = (await readdir(new URL('css/', root))).filter(name => name.endsWith('.css'));
 
 // A minimal document: one toggle button, the theme-color meta and storage.
@@ -36,16 +37,19 @@ function loadSiteTheme({ search = '', saved = null, storageBlocked = false } = {
     dispatchEvent: event => events.push(event),
   };
   class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } }
-  runInNewContext(source, {
+  const context = {
     window, document, localStorage, URLSearchParams, CustomEvent,
     requestAnimationFrame: callback => frames.push(callback), cancelAnimationFrame() {},
-  });
+  };
+  runInNewContext(source, context);
   return {
     theme: () => document.documentElement.dataset.theme, classes, meta, button, storage, writes, events,
     click: inside => documentListeners.get('click')({ target: { closest: () => (inside ? button : null) } }),
     otherTab: value => windowListeners.get('storage')({ key: 'gudu-theme', newValue: value }),
     ready: () => documentListeners.get('DOMContentLoaded')(),
     flushFrames() { while (frames.length) frames.shift()(); },
+    frame(time) { for (const callback of frames.splice(0)) callback(time); },
+    context, windowListeners,
     api: window.SiteTheme,
   };
 }
@@ -100,6 +104,81 @@ await test('blocked storage still allows a session-only switch', () => {
   assert.equal(site.theme(), 'dark');
   assert.equal(site.api.set('light'), 'light');
   assert.equal(site.theme(), 'light');
+});
+
+function headerPage({ reduced = false, transitions = true } = {}) {
+  const site = loadSiteTheme();
+  const { document } = site.context;
+  const styles = new Map();
+  const style = { setProperty: (k, v) => styles.set(k, v), removeProperty: k => styles.delete(k) };
+  const root = document.documentElement;
+  root.style = style;
+  site.button.getBoundingClientRect = () => ({ left: 900, top: 20, width: 40, height: 40 });
+  site.button.click = () => site.click(true);
+  document.querySelector = selector => selector.startsWith('.header-theme') ? site.button : null;
+  document.body = { append() {} };
+  document.createElement = () => ({ style, setAttribute() {}, remove() {} });
+  if (transitions) document.startViewTransition = update => {
+    update();
+    const { promise, resolve } = Promise.withResolvers();
+    return { ready: Promise.resolve(), finished: promise, skipTransition: resolve };
+  };
+  runInNewContext(pageLens, {
+    ...site.context, innerWidth: 1000, innerHeight: 800,
+    CSS: { supports: () => false }, performance: { now: () => 0 },
+    matchMedia: () => ({ matches: reduced, addEventListener() {} }),
+  });
+  site.api.useSwitcher({ request() { assert.fail('header handed off to hero'); } });
+  return { ...site, root, styles };
+}
+
+await test('the header lens expands from its own button and saves only completed changes', async () => {
+  const site = headerPage();
+  for (const target of ['light', 'dark']) {
+    site.button.click();
+    await Promise.resolve();
+    site.frame(80);
+    assert.ok(site.classes.has('is-page-lens'));
+    assert.match(site.styles.get('--lens-clip'), /^circle\(.+px at 920px 40px\)$/);
+    const early = parseFloat(site.styles.get('--radius'));
+    site.frame(160);
+    assert.ok(parseFloat(site.styles.get('--radius')) > early);
+    assert.notEqual(site.storage.get('gudu-theme'), target);
+    for (let time = 240; time <= 960; time += 80) site.frame(time);
+    assert.equal(site.theme(), target);
+    assert.equal(site.storage.get('gudu-theme'), target);
+    assert.ok(!site.classes.has('is-page-lens') && !site.styles.has('--lens-clip'));
+  }
+  assert.deepEqual(site.writes, ['light', 'dark']);
+});
+
+await test('a click retargeted to the page mid-lens can reverse within the toggle bounds', async () => {
+  const site = headerPage();
+  site.button.click();
+  await Promise.resolve();
+  site.frame(80);
+  site.frame(160);
+  const click = clientX => site.windowListeners.get('click')({
+    target: site.root, clientX, clientY: 40, stopImmediatePropagation() {},
+  });
+  click(410);
+  click(920);
+  for (let time = 240; time <= 480; time += 80) site.frame(time);
+  assert.ok(!site.classes.has('is-page-lens'));
+  assert.equal(site.theme(), 'dark');
+  assert.deepEqual(site.writes, []);
+});
+
+await test('header switches settle immediately when reduced, unsupported, scrolled or resized', async () => {
+  for (const settings of [{ reduced: true }, { transitions: false }, { event: 'wheel' }, { event: 'resize' }]) {
+    const site = headerPage(settings);
+    site.button.click();
+    if (settings.event) site.windowListeners.get(settings.event)();
+    await Promise.resolve();
+    assert.equal(site.theme(), 'light');
+    assert.deepEqual(site.writes, ['light']);
+    assert.ok(!site.classes.has('is-page-lens'));
+  }
 });
 
 // Every color the CSS paints must name both of its themes.
@@ -159,7 +238,7 @@ await test('every CSS color pairs a day value with its night value', async () =>
 
 await test('pages pick their theme before any stylesheet and pair every logo with its day artwork', async () => {
   const posts = (await readdir(new URL('posts/', root)).catch(() => [])).filter(name => name.endsWith('.html')).map(name => `posts/${name}`);
-  for (const path of ['index.html', '404.html', ...posts]) {
+  for (const path of ['index.html', '404.html', 'write/index.html', ...posts]) {
     const html = await read(path);
     const script = html.indexOf('js/site-theme.js');
     assert.ok(script > 0 && script < html.indexOf('rel="stylesheet"'), `${path} must apply the theme before its first stylesheet`);
@@ -168,8 +247,10 @@ await test('pages pick their theme before any stylesheet and pair every logo wit
     if (path === 'index.html') {
       assert.match(html, /<figure class="black-hole"[^>]*>(?:(?!<\/figure>)[\s\S])*<button class="black-hole-switch" type="button" data-theme-toggle aria-label="日间模式" aria-pressed="false"><\/button>\s*<\/figure>/,
         'the black sphere is a labelled button inside the black hole figure');
-    }
-    assert.match(html, /<script src="[^"]*js\/theme-jets\.js[^"]*" defer><\/script>/, `${path} animates its toggle`);
+      assert.match(html, /js\/theme-lens\.js/, 'the hero retains its own lens');
+    } else assert.doesNotMatch(html, /js\/theme-jets\.js/, `${path} needs no beam controller`);
+    assert.match(html, /<script src="[^"]*js\/page-lens\.js[^"]*" defer><\/script>/, `${path} animates its header toggle`);
+    assert.match(html, /href="[^"]*css\/page-lens\.css/, `${path} loads the lens styles`);
     const logos = html.match(/<img class="brand-logo"/g)?.length ?? 0;
     assert.ok(logos > 0);
     assert.equal(html.match(/<img class="brand-logo brand-logo-day"/g)?.length, logos, `${path} pairs each logo`);

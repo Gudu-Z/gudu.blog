@@ -7,8 +7,8 @@
   const barColors = { dark: '#080b10', light: '#eef0f2' };
   const root = document.documentElement;
   let settleFrame = 0;
-  // js/theme-jets.js animates a toggle when it is present; without it, or
-  // before it loads, the theme changes at once.
+  // The header has its own lens even on pages with a live hero scene.
+  const controls = new WeakMap();
   let switcher = null;
 
   function normalize(theme) {
@@ -62,8 +62,9 @@
     const button = event.target.closest?.('[data-theme-toggle]');
     if (!button) return;
     // Mid-animation, a toggle reverses the theme being travelled towards.
-    const next = (switcher?.target ?? root.dataset.theme) === 'light' ? 'dark' : 'light';
-    if (switcher) switcher.request(next, button);
+    const controller = controls.get(button) || switcher;
+    const next = (controller?.target ?? root.dataset.theme) === 'light' ? 'dark' : 'light';
+    if (controller) controller.request(next, button);
     else set(next);
   });
   // Another open tab changed the theme.
@@ -75,6 +76,9 @@
     get current() { return root.dataset.theme; },
     set,
     toggle: () => set(root.dataset.theme === 'light' ? 'dark' : 'light'),
-    useSwitcher(value) { switcher = value; },
+    useSwitcher(value, button) {
+      if (button) controls.set(button, value);
+      else switcher = value;
+    },
   };
 })();

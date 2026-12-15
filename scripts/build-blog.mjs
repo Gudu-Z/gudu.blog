@@ -129,8 +129,9 @@ function documentHead({ title, description, canonical, prefix, noindex = false, 
     ${article ? `<meta property="article:published_time" content="${article.date}T00:00:00Z" />` : ''}
     <link rel="icon" type="image/svg+xml" href="${prefix}assets/favicon.svg?v=20261018-logo" />
     <link rel="alternate" type="application/rss+xml" title="Gudu 的个人博客" href="${prefix}feed.xml" />
-    <script src="${prefix}js/site-theme.js?v=20261030-day-mode"></script>
-    <script src="${prefix}js/theme-jets.js?v=20261118-beam" defer></script>
+    <script src="${prefix}js/site-theme.js?v=20261215-pages"></script>
+    <script src="${prefix}js/page-lens.js?v=20261215-pages" defer></script>
+    <link rel="stylesheet" href="${prefix}css/page-lens.css?v=20261215-pages" />
     <link rel="stylesheet" href="${prefix}css/style.css?v=20261118-beam" />
     <link rel="stylesheet" href="${prefix}css/blog.css?v=20261129-no-filters" />`.replace(/[ \t]+$/gm, '');
 }

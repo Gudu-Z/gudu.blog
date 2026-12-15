@@ -1,0 +1,24 @@
+/* The new page appears inside the expanding circle. A separate live layer
+   samples both images underneath it, so text bends on both sides of the rim. */
+.is-page-lens::view-transition { pointer-events: none; }
+.is-page-lens::view-transition-group(root) { animation: page-lens-hold 4s linear; }
+@keyframes page-lens-hold { to { opacity: 1; } }
+.is-page-lens::view-transition-old(root), .is-page-lens::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+.is-page-lens::view-transition-new(root) { clip-path: var(--lens-clip, circle(0px)); }
+::view-transition-old(page-lens) { display: none; }
+::view-transition-group(page-lens), ::view-transition-new(page-lens) { animation: none; }
+::view-transition-group(page-lens) { z-index: 1; }
+.page-lens {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483600;
+  pointer-events: none;
+  view-transition-name: page-lens;
+  background: radial-gradient(circle at var(--origin),
+    transparent calc(var(--radius) - 30px), var(--haze) calc(var(--radius) - 7px),
+    var(--rim) var(--radius), var(--haze) calc(var(--radius) + 7px),
+    transparent calc(var(--radius) + 30px));
+}
