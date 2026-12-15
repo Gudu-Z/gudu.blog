@@ -358,7 +358,7 @@ function loadLens({ reduced = false, live = true, style = 'minimal', chapter = f
     querySelector: selector => selector === '.black-hole-switch' ? sphere : stage,
   };
   const document = Object.assign(new EventTarget(), {
-    documentElement: { dataset: { blackHoleStyle: style }, classList: { add() {}, remove() {} } },
+    documentElement: { dataset: { blackHoleStyle: style }, classList: { add() {}, remove() {}, contains: () => false } },
     querySelectorAll: selector => selector === '[data-theme-toggle]' ? [sphere, header] : [panel],
     querySelector: selector => selector === '#hero-stage' ? stage : selector === '#black-hole-canvas' ? canvas
       : selector === '.header-theme[data-theme-toggle]' ? header : null,
@@ -378,7 +378,8 @@ function loadLens({ reduced = false, live = true, style = 'minimal', chapter = f
   });
   const lens = window.ThemeLens;
   return {
-    lens, writes, stage, panel,
+    lens, writes, stage, panel, styles,
+    betweenFrames(ms) { now += ms; lens.paintPanels(); },
     chapter(progress) { window.dispatchEvent(new CustomEvent('site:chapter', { detail: { progress } })); },
     click() { document.dispatchEvent(new Event('click')); },
     frame() { now += 32; lens.step(); },
@@ -404,12 +405,23 @@ await test('the header uses the projected hole, keeping each foreground panel in
     assert.equal(front.x, 500);
     assert.equal(front.y, y);
     assert.equal(front.radius, Math.max(0, y - 800));
-    assert.equal(site.panel.dataset.lensTone, undefined);
-    for (let i = 0; i < 12; i++) site.frame();
-    assert.equal(site.panel.dataset.lensTone, undefined);
-    for (let i = 0; i < 6; i++) site.frame();
+    assert.equal(site.panel.dataset.lensTone, 'dark');
+    const daylight = () => parseFloat(site.styles.get('--lens-day'));
+    const ink = () => parseFloat(site.styles.get('--lens-ink'));
+    const steps = [daylight()];
+    for (let i = 0; i < 18; i++) {
+      site.frame();
+      steps.push(daylight());
+      assert.ok(daylight() >= steps[i] && daylight() - steps[i] < 15);
+      assert.ok(ink() >= 0 && ink() <= 100);
+    }
+    assert.ok(new Set(steps).size >= 8);
     assert.equal(site.panel.dataset.lensTone, 'light');
     site.click();
+    for (let i = 1; i < steps.length; i++) {
+      site.frame();
+      assert.equal(daylight(), steps.at(-1 - i));
+    }
     site.finish();
     site.assertSettled('dark');
     assert.equal(site.panel.dataset.lensTone, undefined);
@@ -419,6 +431,28 @@ await test('the header uses the projected hole, keeping each foreground panel in
     site.assertSettled('light');
     assert.deepEqual(site.writes, [['gudu-theme', 'light']]);
   }
+});
+
+await test('glass can change colour between GPU frames without advancing the lens', () => {
+  const site = loadLens({ chapter: true });
+  site.click();
+  for (let i = 0; i < 11; i++) site.frame();
+  const { radius, progress } = site.lens.current;
+  const day = () => parseFloat(site.styles.get('--lens-day'));
+  let previous = day();
+  for (let i = 0; i < 4; i++) {
+    site.betweenFrames(16);
+    assert.ok(day() > previous);
+    assert.equal(site.lens.current.radius, radius);
+    assert.equal(site.lens.current.progress, progress);
+    previous = day();
+  }
+  site.click();
+  site.betweenFrames(1);
+  assert.ok(day() <= previous && previous - day() < 1);
+  site.finish();
+  site.assertSettled('dark');
+  assert.deepEqual(site.writes, []);
 });
 
 await test('the default hero lens saves only completed switches, in both directions', () => {

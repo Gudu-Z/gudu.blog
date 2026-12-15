@@ -113,6 +113,17 @@ function headerPage({ reduced = false, scene = 'sky', filter = false, hidden = f
   const site = loadSiteTheme();
   const { document } = site.context;
   const layers = new Set(), styles = new Map(), attrs = new Map();
+  const palette = () => {
+    const values = new Map();
+    return {
+      setProperty(name, value) { values.set(name, value); },
+      removeProperty(name) { values.delete(name); },
+      get day() { return values.get('--lens-day'); },
+    };
+  };
+  const page = document.documentElement.style = palette();
+  const proof = { documentElement: { style: palette(), classList: new Set() }, body: {}, querySelector: () => true };
+  proof.documentElement.classList.remove = name => proof.documentElement.classList.delete(name);
   const sky = {
     style: { filter: 'none' },
     getBoundingClientRect: () => ({ width: 1000, height: 800 }),
@@ -126,7 +137,8 @@ function headerPage({ reduced = false, scene = 'sky', filter = false, hidden = f
     ['.header-theme[data-theme-toggle]', site.button],
     ['#hero-stage', scene === 'hero' && {}],
     ['.article-sky, .lost-sky', scene === 'sky' && sky],
-    ['.edit-pane', scene === 'editor' && editor],
+    ['.edit-pane', (scene === 'editor' || scene === 'split') && editor],
+    ['#preview', scene === 'split' && { contentDocument: proof, getBoundingClientRect: editor.getBoundingClientRect }],
   ]);
   document.hidden = hidden;
   document.querySelector = selector => elements.get(selector) || null;
@@ -152,7 +164,7 @@ function headerPage({ reduced = false, scene = 'sky', filter = false, hidden = f
     CSS: { supports: () => filter }, performance: { now: () => 0 },
     matchMedia: () => ({ matches: reduced, addEventListener() {} }),
   });
-  return { ...site, sky, layers, styles, attrs };
+  return { ...site, sky, layers, styles, attrs, page, proof: proof.documentElement };
 }
 
 await test('the standalone lens never takes the chapter switch away from the live black hole', () => {
@@ -165,6 +177,15 @@ await test('the standalone lens never takes the chapter switch away from the liv
   assert.deepEqual(site.writes, []);
 });
 
+await test('the lens mixes the existing translucent chapter glass at constant opacity', async () => {
+  const glass = css => css.match(/--chapter-panel:\s*([^;]+);/)[1];
+  const endpoints = glass(await read('css/chapters.css')).match(/rgb\([^)]+\)/g);
+  const animated = glass(await read('css/theme-lens.css'));
+  assert.match(animated, /color-mix\(in srgb/);
+  assert.deepEqual(new Set(animated.match(/rgb\([^)]+\)/g)), new Set(endpoints));
+  for (const color of endpoints) assert.match(color, /\/ 88%\)/);
+});
+
 await test('only the sky refracts, from its own centre, and the page changes palette as one', async () => {
   const css = await read('css/page-lens.css');
   assert.match(css, /\.page-lens\s*\{[^}]*z-index:\s*-\d+/);
@@ -173,6 +194,7 @@ await test('only the sky refracts, from its own centre, and the page changes pal
   for (const target of ['light', 'dark']) {
     const from = site.theme();
     site.button.click();
+    assert.equal(site.page.day, target === 'light' ? '0%' : '100%');
     assert.equal(site.layers.size, 1);
     assert.ok(site.classes.has('is-page-lens'));
     assert.equal(site.styles.get('--origin'), '500px 400px');
@@ -183,7 +205,12 @@ await test('only the sky refracts, from its own centre, and the page changes pal
     assert.ok(parseFloat(site.styles.get('--radius')) > early);
     assert.ok(Math.abs(site.attrs.get('feDisplacementMap.scale')) > 0);
     assert.equal(site.theme(), from);
+    const before = parseFloat(site.page.day);
+    assert.ok(before > 0 && before < 100);
     site.frame(480);
+    const after = parseFloat(site.page.day);
+    assert.ok(after > 0 && after < 100);
+    assert.equal(after > before, target === 'light');
     assert.equal(site.theme(), target);
     assert.notEqual(site.storage.get('gudu-theme'), target);
     for (let time = 560; time <= 960; time += 80) site.frame(time);
@@ -191,9 +218,30 @@ await test('only the sky refracts, from its own centre, and the page changes pal
     assert.equal(site.storage.get('gudu-theme'), target);
     assert.ok(!site.classes.has('is-page-lens'));
     assert.equal(site.layers.size, 0);
+    assert.equal(site.page.day, undefined);
     assert.equal(site.sky.style.filter, 'none');
   }
   assert.deepEqual(site.writes, ['light', 'dark']);
+});
+
+await test('editor and preview share one continuous tone, including reversal and cancellation', () => {
+  const site = headerPage({ scene: 'split' });
+  site.button.click();
+  for (let time = 80; time <= 400; time += 80) site.frame(time);
+  const sample = site.page.day;
+  site.frame(480);
+  assert.notEqual(site.page.day, sample);
+  assert.equal(site.proof.style.day, site.page.day);
+  assert.ok(site.proof.classList.has('is-page-lens'));
+  site.button.click();
+  site.frame(560);
+  assert.equal(site.page.day, sample);
+  assert.equal(site.proof.style.day, sample);
+  site.windowListeners.get('beforeinput')();
+  assert.equal(site.page.day, undefined);
+  assert.equal(site.proof.style.day, undefined);
+  assert.ok(!site.proof.classList.has('is-page-lens'));
+  assert.deepEqual(site.writes, []);
 });
 
 await test('the editor lens fits the writing pane and settles before input', () => {

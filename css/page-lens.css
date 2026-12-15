@@ -1,3 +1,28 @@
+/* Keep the palette continuous as the document's native colour scheme
+   flips. Ink crosses neutral in about 80 ms, more quickly than the paper. */
+@supports (color: color-mix(in srgb, light-dark(#000, #fff), transparent)) {
+  :root.is-page-lens {
+    --lens-ink: clamp(0%, calc((var(--lens-day) - 34%) * 3.125), 100%);
+    --space: color-mix(in srgb, light-dark(#080b10, #080b10), light-dark(#eef0f2, #eef0f2) var(--lens-day));
+    --panel: color-mix(in srgb, light-dark(#0d1117, #0d1117), light-dark(#e4e7eb, #e4e7eb) var(--lens-day));
+    --paper: color-mix(in srgb, light-dark(#e6e9ec, #e6e9ec), light-dark(#0e1012, #0e1012) var(--lens-ink));
+    --muted: color-mix(in srgb, light-dark(#949da8, #949da8), light-dark(#434b55, #434b55) var(--lens-ink));
+  }
+  .is-page-lens .article-page {
+    --label: color-mix(in srgb, light-dark(#a8b2bb, #a8b2bb), light-dark(#323a42, #323a42) var(--lens-ink));
+    --surface: color-mix(in srgb, var(--panel) 72%, transparent);
+    --article-veil: color-mix(in srgb,
+      light-dark(rgb(0 0 0 / var(--veil-night)), rgb(0 0 0 / var(--veil-night))),
+      light-dark(rgb(255 255 255 / var(--veil-day)), rgb(255 255 255 / var(--veil-day))) var(--lens-day));
+  }
+  .is-page-lens .article-body {
+    color: color-mix(in srgb, light-dark(#c6ced7, #c6ced7), light-dark(#1d232a, #1d232a) var(--lens-ink));
+  }
+  .is-page-lens .code-block {
+    background-color: color-mix(in srgb, light-dark(#0d1219, #0d1219), light-dark(#e2e6ea, #e2e6ea) var(--lens-day));
+  }
+}
+
 /* Immediately above the star canvas in source order, underneath the
    article's rails and all foreground content. */
 .page-lens {

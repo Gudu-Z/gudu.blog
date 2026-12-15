@@ -20,15 +20,55 @@
 .hero-stage[data-transition] .title-period { --red: var(--cursor-ink); }
 .hero-stage[data-transition] .clock-dot { --red: var(--clock-ink); }
 
-/* A panel temporarily screens the bright edge behind it. Its entire
-   surface, including the separately drawn catalog facets, stays intact. */
-html.has-chapters.is-chapter-lens .home-page .chapter-section .chapter-panel {
-  --chapter-panel: light-dark(rgb(234 235 237 / var(--lens-opacity, 0.88)), rgb(12 14 17 / var(--lens-opacity, 0.88)));
+/* Mix the glass colour, never the opacity of the panel or its contents.
+   The folded catalog paints this same material on each facet. */
+html.has-chapters .home-page .chapter-section .chapter-panel[data-lens-tone] {
+  --chapter-panel: color-mix(in srgb,
+    light-dark(rgb(12 14 17 / 88%), rgb(12 14 17 / 88%)),
+    light-dark(rgb(234 235 237 / 88%), rgb(234 235 237 / 88%)) var(--lens-day));
   transition-property: box-shadow;
+}
+.home-page [data-lens-tone] {
+  --paper: color-mix(in srgb, light-dark(#e6e9ec, #e6e9ec), light-dark(#0e1012, #0e1012) var(--lens-ink));
+  --chapter-text: var(--paper);
+  --chapter-muted: color-mix(in srgb, light-dark(#9da5ad, #9da5ad), light-dark(#3e444b, #3e444b) var(--lens-ink));
+}
+.home-page .chapter-section [data-lens-tone] {
+  --muted: color-mix(in srgb, light-dark(#96969a, #96969a), light-dark(#4f4f52, #4f4f52) var(--lens-ink));
 }
 .home-page [data-lens-tone="light"] { color-scheme: light; }
 .home-page [data-lens-tone="dark"] { color-scheme: dark; }
 :where(.home-page [data-lens-tone]) { color: var(--paper); }
+.home-page [data-lens-tone] .category-description {
+  color: color-mix(in srgb, light-dark(#a9b3bb, #a9b3bb), light-dark(#313a40, #313a40) var(--lens-ink));
+}
+.home-page [data-lens-tone] .category-scene {
+  color: color-mix(in srgb,
+    light-dark(rgb(170 188 202 / var(--category-diagram-opacity)), rgb(170 188 202 / var(--category-diagram-opacity))),
+    light-dark(rgb(37 52 63 / var(--category-diagram-opacity)), rgb(37 52 63 / var(--category-diagram-opacity))) var(--lens-ink));
+  transition: none;
+}
+.home-page [data-lens-tone] .category-count-number:not(.is-empty) {
+  color: color-mix(in srgb, light-dark(#cdd4da, #cdd4da), light-dark(#1a1f23, #1a1f23) var(--lens-ink));
+  transition: none;
+}
+.home-page .about-section [data-lens-tone] .about-fact dd {
+  color: color-mix(in srgb, light-dark(#d0d6dc, #d0d6dc), light-dark(#191d22, #191d22) var(--lens-ink));
+}
+.home-page .about-section [data-lens-tone] .about-bio p {
+  color: color-mix(in srgb, light-dark(#c9cfd5, #c9cfd5), light-dark(#1f2429, #1f2429) var(--lens-ink));
+}
+.home-page .chapter-progress-links a[data-lens-tone]:is([aria-current], .is-active) {
+  color: color-mix(in srgb, light-dark(#f3f3f3, #f3f3f3), light-dark(#090909, #090909) var(--lens-ink));
+  transition: none;
+}
+html.has-vertical-chapters.is-chapter-lens .home-page::after {
+  --lens-day: var(--lens-edge-day);
+}
+html.has-vertical-chapters.is-chapter-lens .home-page::after,
+html.has-vertical-chapters .home-page .site-header[data-lens-tone]::before {
+  --space: color-mix(in srgb, light-dark(#080b10, #080b10), light-dark(#eef0f2, #eef0f2) var(--lens-day));
+}
 :root .home-page [data-lens-tone="light"] .brand-logo:not(.brand-logo-day),
 :root .home-page [data-lens-tone="dark"] .brand-logo.brand-logo-day { display: none; }
 :root .home-page [data-lens-tone="light"] .brand-logo.brand-logo-day,

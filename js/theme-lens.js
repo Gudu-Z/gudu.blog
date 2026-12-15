@@ -16,34 +16,69 @@
     return t * t * (3 - 2 * t);
   };
   let run = null;
-  // Each surface changes palette as a unit. Only the sky and disk ever
-  // see the optical front. Measure once, before the first frame.
-  function surfaces(camera, rect) {
+  // Invert the radius easing once per visible surface. This gives glass
+  // the same response time near the hole and at the far edges of the sky.
+  function surfaces(camera, rect, near, travel) {
     const parts = [];
+    const vertical = document.documentElement.classList.contains('has-vertical-chapters');
+    const arrival = distance => {
+      const fraction = Math.max(0, Math.min(1, (distance - near) / travel));
+      return 0.075 + 0.925 * (0.5 - Math.sin(Math.asin(1 - 2 * fraction) / 3));
+    };
+    // The phone's bottom fade is a body pseudo-element, separate from the
+    // toolbar and the vertical ruler. Change only its own background.
+    if (vertical) {
+      const bottom = Math.hypot(rect.left + rect.width / 2 - camera.x, rect.top + rect.height - camera.y);
+      parts.push({ element: document.body, center: Math.min(0.91, arrival(bottom)), span: 0.09, edge: true });
+    }
+    const tools = vertical ? '.site-header' : '.site-header > .site-brand, .catalog-back, .header-tools > *';
     for (const element of document.querySelectorAll(
-      '.chapter-panel, .site-header > .site-brand, .catalog-back, .header-tools > *, ' +
+      tools + ', .chapter-panel, ' +
       '.category-heading, .journal-heading-part, .connection-heading, .connection-footnote, ' +
       '.site-footer > *, .chapter-progress-track, .chapter-progress-links a'
     )) {
       const panel = element.classList.contains('chapter-panel');
-      const anchor = panel ? element : element.querySelector('h2') || element;
+      const anchor = panel ? element : element.querySelector('h2, .chapter-station-title') || element;
       const bounds = anchor.getBoundingClientRect();
       const left = Math.max(rect.left, bounds.left), top = Math.max(rect.top, bounds.top);
       const right = Math.min(rect.left + rect.width, bounds.right);
       const bottom = Math.min(rect.top + rect.height, bounds.bottom);
       if (right <= left || bottom <= top) continue;
-      // For a panel over the source, let the light emerge at the edges
-      // before changing the face. Labels follow their own center.
+      // A wide sheet responds to light across its area. Loose type tracks
+      // the light at the glyphs rather than the full link's hit area.
       const distance = Math.hypot((left + right) / 2 - camera.x, (top + bottom) / 2 - camera.y,
-        panel ? (right - left) * 0.42 : 0, panel ? (bottom - top) * 0.42 : 0);
-      parts.push({ element, panel, distance, reached: false });
+        panel ? (right - left) * 0.36 : 0, panel ? (bottom - top) * 0.36 : 0);
+      const span = panel ? 0.21 : 0.095;
+      const center = Math.min(1 - span, Math.max(span, arrival(distance)));
+      parts.push({ element, center, span, panel });
     }
     return parts;
   }
+  function illuminate(parts, t, destination) {
+    for (const part of parts) {
+      const { element, center, span, panel } = part;
+      const amount = smooth(center - span, center + span, t);
+      if (amount === part.amount) continue;
+      part.amount = amount;
+      const day = destination === 'light' ? amount : 1 - amount;
+      element.style.setProperty(part.edge ? '--lens-edge-day' : '--lens-day', (day * 100).toFixed(2) + '%');
+      if (part.edge) continue;
+      // Shorter ink response avoids leaving grey text on grey glass.
+      const ink = smooth(panel ? 0.34 : 0.16, panel ? 0.60 : 0.84, day);
+      element.style.setProperty('--lens-ink', (ink * 100).toFixed(2) + '%');
+      const tone = ink >= 0.5 ? 'light' : 'dark';
+      if (element.dataset.lensTone !== tone) element.dataset.lensTone = tone;
+    }
+  }
   function clear() {
-    for (const { element, panel } of run.parts) {
+    for (const { element, edge } of run.parts) {
+      if (edge) {
+        element.style.removeProperty('--lens-edge-day');
+        continue;
+      }
       delete element.dataset.lensTone;
-      if (panel) element.style.removeProperty('--lens-opacity');
+      element.style.removeProperty('--lens-day');
+      element.style.removeProperty('--lens-ink');
     }
     if (run.chapter) document.documentElement.classList.remove('is-chapter-lens');
     run = null;
@@ -63,6 +98,12 @@
     const chapter = !!header && button === header;
     if (!chapter && (button !== sphere || sphere.hidden)) return false;
     if (run) {
+      // A reversal can land between two scene draws. Retrace from the
+      // last displayed palette, without jumping back to the last GPU frame.
+      if (run.chapter && run.painted != null) {
+        run.last = performance.now();
+        run.front.progress = run.painted;
+      }
       run.target = target;
       return true;
     }
@@ -84,36 +125,42 @@
     };
     const opening = target === 'light';
     const scale = camera.scale;
+    const width = Math.max(45, scale * 0.19);
+    const travel = far - near + width * 0.75;
     run = {
-      last: performance.now(), near, far, target, destination: target,
-      chapter, progress: camera.chapterProgress, parts: chapter ? surfaces(camera, rect) : [],
+      last: performance.now(), near, travel, target, destination: target,
+      chapter, progress: camera.chapterProgress, parts: chapter ? surfaces(camera, rect, near, travel) : [],
       cursor: distance('.title-period'), clock: distance('.clock-dot'),
       front: { kind: 'lens', x, y, scale, opening, progress: 0, day: Number(!opening),
-        radius: near, width: Math.max(45, scale * 0.19), pull: 0 },
+        radius: near, width, pull: 0 },
     };
-    if (chapter) document.documentElement.classList.add('is-chapter-lens');
+    if (chapter) {
+      illuminate(run.parts, 0, target);
+      document.documentElement.classList.add('is-chapter-lens');
+    }
     return true;
   }
+  function progressAt(now) {
+    const dt = Math.min(90, now - run.last) / 880;
+    return run.front.progress + (run.destination === run.target ? dt : -dt);
+  }
+  // The DOM can keep up with the display even when the GPU needs more
+  // than one refresh to render the disk. Never advance the scene here.
+  function paintPanels() {
+    if (!run?.chapter) return;
+    run.painted = progressAt(performance.now());
+    illuminate(run.parts, run.painted, run.destination);
+  }
   function step() {
-    const { front, near, far, destination, target, last } = run;
+    const { front, near, travel, destination } = run;
     const now = performance.now();
+    const t = front.progress = progressAt(now);
+    run.painted = null;
     run.last = now;
-    const dt = Math.min(90, now - last) / 880;
-    const t = front.progress += destination === target ? dt : -dt;
     if (t >= 1 || t < 0 || !window.SiteBlackHole.live()) { finish(); return; }
-    const { x, y, opening, scale, width } = front;
-    const radius = front.radius = near + (far - near + width * 0.75) * smooth(0.075, 1, t);
-    // Preserve the usual translucent view of the hole at both endpoints.
-    const opacity = 0.88 + 0.12 * smooth(0, 0.14, t) * (1 - smooth(0.84, 1, t));
-    for (const part of run.parts) {
-      if (part.panel && opacity !== run.opacity) part.element.style.setProperty('--lens-opacity', opacity);
-      const reached = radius >= part.distance;
-      if (part.reached === reached) continue;
-      part.reached = reached;
-      if (reached) part.element.dataset.lensTone = destination;
-      else delete part.element.dataset.lensTone;
-    }
-    run.opacity = opacity;
+    const { x, y, opening, scale } = front;
+    const radius = front.radius = near + travel * smooth(0.075, 1, t);
+    illuminate(run.parts, t, destination);
     const diskCoverage = smooth(0.22, 0.92, radius / scale);
     front.day = opening ? diskCoverage : 1 - diskCoverage;
     front.pull = (opening ? -0.038 : 0.055) * scale * smooth(0.1, 0.35, t) * (1 - smooth(0.74, 1, t));
@@ -139,7 +186,7 @@
   window.addEventListener('resize', finish);
   window.addEventListener('pagehide', finish);
   window.ThemeLens = {
-    request, step,
+    request, step, paintPanels,
     get target() { return run?.target; },
     get current() { return run?.front; },
   };

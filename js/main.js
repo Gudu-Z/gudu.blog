@@ -527,7 +527,11 @@
         if (animated) blackHole.sampleFrame(timestamp);
         lastRender += Math.max(1, Math.floor((timestamp - lastRender + 1) / frameInterval)) * frameInterval;
       }
-    } else drawParallax(sceneTime()); // Keep the sky and pointer layers at display cadence.
+    } else {
+      // The sky, pointer and foreground can still draw at display cadence.
+      window.ThemeLens?.paintPanels();
+      drawParallax(sceneTime());
+    }
     // Rendering may slow under GPU load, but the active scene clock keeps time.
     if (animated || !settled) frame = requestAnimationFrame(tick);
     else lastTime = 0;

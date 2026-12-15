@@ -76,8 +76,15 @@
     layer.style.setProperty('--pulse', Math.sin(Math.PI * t) * smooth(0.055, 0.24, t));
     layer.style.setProperty('--source', smooth(0, 0.105, t) * (1 - smooth(0.20, 0.64, t)));
 
-    // Recolour the type and its paper together. Crossing this point again
-    // while reversing restores the original palette without a storage write.
+    // Only invalidate inherited colours during the middle 370 ms. Both
+    // directions, including a reversal, sample the same palette curve.
+    const day = smooth(0.29, 0.71, destination === 'light' ? t : 1 - t);
+    const tone = Math.round(day * 1000) / 10 + '%';
+    if (state.tone !== tone) {
+      for (const page of state.pages) page.style.setProperty('--lens-day', tone);
+      state.tone = tone;
+    }
+    // Logos, stars and native controls change polarity at the midpoint.
     const next = t < 0.5 ? state.from : destination;
     if (theme.current !== next) {
       state.applying = true;
@@ -92,7 +99,10 @@
     cancelAnimationFrame(state.frame);
     state.filter?.restore();
     state.layer.remove();
-    root.classList.remove('is-page-lens');
+    for (const page of state.pages) {
+      page.classList.remove('is-page-lens');
+      page.style.removeProperty('--lens-day');
+    }
     if (commit) theme.set(state.target, { save: state.target === state.destination });
   }
 
@@ -114,13 +124,16 @@
     if (sky) return { sky, box: sky.getBoundingClientRect(), mount: layer => sky.after(layer) };
     const editor = document.querySelector('.edit-pane');
     const box = editor?.getBoundingClientRect();
-    if (box?.width && box.height) return { box, mount: layer => editor.append(layer) };
     const preview = document.querySelector('#preview');
-    const doc = preview?.contentDocument;
+    const frame = preview?.getBoundingClientRect();
+    const doc = frame?.width && frame.height ? preview.contentDocument : null;
+    if (doc?.body) {
+      const css = 'link[href*="css/page-lens.css"]';
+      if (!doc.querySelector(css)) doc.head.append(document.querySelector(css).cloneNode());
+    }
+    if (box?.width && box.height) return { box, doc, mount: layer => editor.append(layer) };
     if (!doc?.body) return null;
-    const css = 'link[href*="css/page-lens.css"]';
-    if (!doc.querySelector(css)) doc.head.append(document.querySelector(css).cloneNode());
-    return { box: preview.getBoundingClientRect(), mount: layer => doc.body.prepend(layer) };
+    return { box: frame, doc, mount: layer => doc.body.prepend(layer) };
   }
 
   function request(target) {
@@ -141,9 +154,10 @@
     scene.mount(layer);
     const state = active = {
       layer, x, y, far: Math.hypot(x, y), from: theme.current, destination: target, target,
+      pages: scene.doc?.body ? [root, scene.doc.documentElement] : [root],
       filter: refract(layer, scene.sky), progress: 0, last: performance.now(),
     };
-    root.classList.add('is-page-lens');
+    for (const page of state.pages) page.classList.add('is-page-lens');
     draw(state);
     state.frame = requestAnimationFrame(step);
   }
