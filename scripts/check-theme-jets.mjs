@@ -340,10 +340,16 @@ await test('the beam leaves the hole along the spin axis, rolled with the disk, 
 const lensScripts = (await Promise.all(['site-theme', 'theme-lens'].map(name =>
   readFile(new URL(`../js/${name}.js`, import.meta.url), 'utf8')))).concat(source).join('\n');
 
-function loadLens({ reduced = false, live = true, style = 'minimal' } = {}) {
+function loadLens({ reduced = false, live = true, style = 'minimal', chapter = false, y = 400 } = {}) {
   let now = 0;
   const writes = [], styles = new Map();
-  const sphere = { setAttribute() {} };
+  const sphere = { hidden: chapter, setAttribute() {} };
+  const header = { setAttribute() {} };
+  const panel = {
+    style: { setProperty: (key, value) => styles.set(key, value), removeProperty: key => styles.delete(key) },
+    dataset: {}, classList: { contains: name => name === 'chapter-panel' }, querySelector: () => null,
+    getBoundingClientRect: () => ({ left: 100, top: 100, right: 900, bottom: 700 }),
+  };
   const canvas = new EventTarget(), motion = Object.assign(new EventTarget(), { matches: reduced });
   const stage = {
     style: { setProperty: (key, value) => styles.set(key, value), removeProperty: key => styles.delete(key) },
@@ -353,12 +359,16 @@ function loadLens({ reduced = false, live = true, style = 'minimal' } = {}) {
   };
   const document = Object.assign(new EventTarget(), {
     documentElement: { dataset: { blackHoleStyle: style }, classList: { add() {}, remove() {} } },
-    querySelectorAll: () => [sphere],
-    querySelector: selector => selector === '#hero-stage' ? stage : selector === '#black-hole-canvas' ? canvas : null,
-    closest: () => sphere,
+    querySelectorAll: selector => selector === '[data-theme-toggle]' ? [sphere, header] : [panel],
+    querySelector: selector => selector === '#hero-stage' ? stage : selector === '#black-hole-canvas' ? canvas
+      : selector === '.header-theme[data-theme-toggle]' ? header : null,
+    closest: () => chapter ? header : sphere,
   });
   const window = Object.assign(new EventTarget(), {
-    location: { search: '' }, SiteBlackHole: { live: () => live, jetCamera: () => heroCamera(18 * degree) },
+    location: { search: '' }, SiteBlackHole: {
+      live: () => live, jetCamera: () => heroCamera(18 * degree),
+      lensCamera: () => ({ x: 500, y, scale: 400, chapterProgress: 1 }),
+    },
   });
   runInNewContext(lensScripts, {
     window, location: window.location, document, CustomEvent, URLSearchParams, CSS: { supports: () => true },
@@ -368,7 +378,8 @@ function loadLens({ reduced = false, live = true, style = 'minimal' } = {}) {
   });
   const lens = window.ThemeLens;
   return {
-    lens, writes, stage,
+    lens, writes, stage, panel,
+    chapter(progress) { window.dispatchEvent(new CustomEvent('site:chapter', { detail: { progress } })); },
     click() { document.dispatchEvent(new Event('click')); },
     frame() { now += 32; lens.step(); },
     finish() { for (let i = 0; i < 40 && lens.target; i++) this.frame(); },
@@ -382,6 +393,33 @@ function loadLens({ reduced = false, live = true, style = 'minimal' } = {}) {
     },
   };
 }
+
+await test('the header uses the projected hole, keeping each foreground panel intact', () => {
+  for (const y of [400, 1280]) {
+    const site = loadLens({ chapter: true, y });
+    site.click();
+    site.frame();
+    site.chapter(1);
+    const front = site.lens.current;
+    assert.equal(front.x, 500);
+    assert.equal(front.y, y);
+    assert.equal(front.radius, Math.max(0, y - 800));
+    assert.equal(site.panel.dataset.lensTone, undefined);
+    for (let i = 0; i < 12; i++) site.frame();
+    assert.equal(site.panel.dataset.lensTone, undefined);
+    for (let i = 0; i < 6; i++) site.frame();
+    assert.equal(site.panel.dataset.lensTone, 'light');
+    site.click();
+    site.finish();
+    site.assertSettled('dark');
+    assert.equal(site.panel.dataset.lensTone, undefined);
+    assert.deepEqual(site.writes, []);
+    site.click();
+    site.chapter(0.9);
+    site.assertSettled('light');
+    assert.deepEqual(site.writes, [['gudu-theme', 'light']]);
+  }
+});
 
 await test('the default hero lens saves only completed switches, in both directions', () => {
   const site = loadLens();

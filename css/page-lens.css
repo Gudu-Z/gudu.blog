@@ -1,24 +1,44 @@
-/* The new page appears inside the expanding circle. A separate live layer
-   samples both images underneath it, so text bends on both sides of the rim. */
-.is-page-lens::view-transition { pointer-events: none; }
-.is-page-lens::view-transition-group(root) { animation: page-lens-hold 4s linear; }
-@keyframes page-lens-hold { to { opacity: 1; } }
-.is-page-lens::view-transition-old(root), .is-page-lens::view-transition-new(root) {
-  animation: none;
-  mix-blend-mode: normal;
-}
-.is-page-lens::view-transition-new(root) { clip-path: var(--lens-clip, circle(0px)); }
-::view-transition-old(page-lens) { display: none; }
-::view-transition-group(page-lens), ::view-transition-new(page-lens) { animation: none; }
-::view-transition-group(page-lens) { z-index: 1; }
+/* Immediately above the star canvas in source order, underneath the
+   article's rails and all foreground content. */
 .page-lens {
   position: fixed;
   inset: 0;
-  z-index: 2147483600;
+  z-index: -1;
+  overflow: hidden;
   pointer-events: none;
-  view-transition-name: page-lens;
+  --rim: light-dark(rgb(56 96 142 / calc(0.26 * var(--pulse))), rgb(255 219 162 / calc(0.32 * var(--pulse))));
+  --haze: light-dark(rgb(70 111 163 / calc(0.08 * var(--pulse))), rgb(249 205 147 / calc(0.09 * var(--pulse))));
   background: radial-gradient(circle at var(--origin),
-    transparent calc(var(--radius) - 30px), var(--haze) calc(var(--radius) - 7px),
-    var(--rim) var(--radius), var(--haze) calc(var(--radius) + 7px),
-    transparent calc(var(--radius) + 30px));
+    transparent calc(var(--radius) - 36px), var(--haze) calc(var(--radius) - 6px),
+    var(--rim) var(--radius), var(--haze) calc(var(--radius) + 6px),
+    transparent calc(var(--radius) + 36px));
 }
+.page-lens::before, .page-lens::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  border-radius: 50%;
+  color: light-dark(#445d7b, #ffdcac);
+  opacity: calc(0.42 * var(--source));
+}
+.page-lens::before {
+  width: var(--size);
+  aspect-ratio: 1;
+  background: light-dark(#fff, #000);
+  border: 1px solid currentColor;
+  box-shadow: 0 0 8px light-dark(#34598454, #ffd19166);
+}
+.page-lens::after {
+  width: calc(var(--size) * 3.4);
+  height: calc(var(--size) * 0.46);
+  rotate: -12deg;
+  border: 1px solid currentColor;
+  border-bottom-width: 2px;
+  mask-image: linear-gradient(90deg, black 25%, transparent 40% 60%, black 75%),
+    linear-gradient(0deg, black 28%, transparent 60%);
+}
+.is-page-lens .edit-pane { position: relative; isolation: isolate; }
+.edit-pane > .page-lens { position: absolute; }
+.page-lens[data-paper] { opacity: 0.56; }

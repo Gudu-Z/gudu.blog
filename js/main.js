@@ -513,7 +513,7 @@
       pointer.y = pointer.targetY;
     }
     const requestedInterval = animated
-      ? blackHole.getFrameInterval?.(((!settled || introMoving || Boolean(transitions?.target)) && chapterProgress === 0) || catalogMoving)
+      ? blackHole.getFrameInterval?.(((!settled || introMoving) && chapterProgress === 0) || transitions?.target != null || catalogMoving)
         ?? blackHole.frameInterval : 1000 / 60;
     const frameInterval = Number.isFinite(requestedInterval) && requestedInterval > 0
       ? requestedInterval : 1000 / 30;
@@ -582,6 +582,19 @@
   // The day/night switch (js/theme-jets.js) draws its column out of the
   // hole along the spin axis, through the scene's own camera.
   window.SiteBlackHole = {
+    lensCamera() {
+      if (!pageActive || !visible || loading || paused || heldForInteraction || catalogMoving ||
+          !blackHole?.ready || blackHole.lost) return null;
+      const camera = blackHole.jetCamera?.();
+      if (!camera) return null;
+      // Undo the shader's pitch offset and screen roll in CSS pixels. The
+      // catalog can put the actual source well below the bottom of the stage.
+      const drop = camera.scale * camera.focal * Math.tan(catalogAmount * catalogPitch);
+      return {
+        ...camera, x: camera.x + Math.sin(camera.roll) * drop,
+        y: camera.y + Math.cos(camera.roll) * drop, chapterProgress,
+      };
+    },
     jetCamera() {
       // Under the catalog's tilt the hole has turned away: the switch's beam
       // starts at the toggle, as on pages without a black hole.

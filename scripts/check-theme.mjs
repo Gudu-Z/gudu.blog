@@ -34,7 +34,10 @@ function loadSiteTheme({ search = '', saved = null, storageBlocked = false } = {
   const window = {
     location: { search },
     addEventListener: (type, listener) => windowListeners.set(type, listener),
-    dispatchEvent: event => events.push(event),
+    dispatchEvent(event) {
+      events.push(event);
+      windowListeners.get(event.type)?.(event);
+    },
   };
   class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } }
   const context = {
@@ -106,77 +109,129 @@ await test('blocked storage still allows a session-only switch', () => {
   assert.equal(site.theme(), 'light');
 });
 
-function headerPage({ reduced = false, transitions = true } = {}) {
+function headerPage({ reduced = false, scene = 'sky', filter = false, hidden = false } = {}) {
   const site = loadSiteTheme();
   const { document } = site.context;
-  const styles = new Map();
-  const style = { setProperty: (k, v) => styles.set(k, v), removeProperty: k => styles.delete(k) };
-  const root = document.documentElement;
-  root.style = style;
-  site.button.getBoundingClientRect = () => ({ left: 900, top: 20, width: 40, height: 40 });
-  site.button.click = () => site.click(true);
-  document.querySelector = selector => selector.startsWith('.header-theme') ? site.button : null;
-  document.body = { append() {} };
-  document.createElement = () => ({ style, setAttribute() {}, remove() {} });
-  if (transitions) document.startViewTransition = update => {
-    update();
-    const { promise, resolve } = Promise.withResolvers();
-    return { ready: Promise.resolve(), finished: promise, skipTransition: resolve };
+  const layers = new Set(), styles = new Map(), attrs = new Map();
+  const sky = {
+    style: { filter: 'none' },
+    getBoundingClientRect: () => ({ width: 1000, height: 800 }),
+    after: layer => layers.add(layer),
   };
+  const editor = {
+    getBoundingClientRect: () => ({ width: 480, height: 720 }),
+    append: layer => layers.add(layer),
+  };
+  const elements = new Map([
+    ['.header-theme[data-theme-toggle]', site.button],
+    ['#hero-stage', scene === 'hero' && {}],
+    ['.article-sky, .lost-sky', scene === 'sky' && sky],
+    ['.edit-pane', scene === 'editor' && editor],
+  ]);
+  document.hidden = hidden;
+  document.querySelector = selector => elements.get(selector) || null;
+  document.createElement = name => {
+    if (name === 'canvas') return {
+      getContext: () => ({
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData() {},
+      }),
+      toDataURL: () => 'data:image/png;base64,',
+    };
+    return {
+      style: { setProperty: (k, v) => styles.set(k, v) },
+      setAttribute: (k, v) => attrs.set(k, v),
+      querySelector: tag => ({ setAttribute: (k, v) => attrs.set(tag + '.' + k, v) }),
+      remove() { layers.delete(this); },
+    };
+  };
+  site.button.getBoundingClientRect = () => assert.fail('the toggle must not locate the wave');
+  site.button.click = () => site.click(true);
   runInNewContext(pageLens, {
-    ...site.context, innerWidth: 1000, innerHeight: 800,
-    CSS: { supports: () => false }, performance: { now: () => 0 },
+    ...site.context, innerWidth: 1200, innerHeight: 900,
+    CSS: { supports: () => filter }, performance: { now: () => 0 },
     matchMedia: () => ({ matches: reduced, addEventListener() {} }),
   });
-  site.api.useSwitcher({ request() { assert.fail('header handed off to hero'); } });
-  return { ...site, root, styles };
+  return { ...site, sky, layers, styles, attrs };
 }
 
-await test('the header lens expands from its own button and saves only completed changes', async () => {
-  const site = headerPage();
+await test('the standalone lens never takes the chapter switch away from the live black hole', () => {
+  const site = headerPage({ scene: 'hero' });
+  let clicked;
+  site.api.useSwitcher({ request(target, button) { clicked = { target, button }; } });
+  site.button.click();
+  assert.deepEqual(clicked, { target: 'light', button: site.button });
+  assert.equal(site.layers.size, 0);
+  assert.deepEqual(site.writes, []);
+});
+
+await test('only the sky refracts, from its own centre, and the page changes palette as one', async () => {
+  const css = await read('css/page-lens.css');
+  assert.match(css, /\.page-lens\s*\{[^}]*z-index:\s*-\d+/);
+  assert.doesNotMatch(css, /::view-transition|backdrop-filter/);
+  const site = headerPage({ filter: true });
   for (const target of ['light', 'dark']) {
+    const from = site.theme();
     site.button.click();
-    await Promise.resolve();
-    site.frame(80);
+    assert.equal(site.layers.size, 1);
     assert.ok(site.classes.has('is-page-lens'));
-    assert.match(site.styles.get('--lens-clip'), /^circle\(.+px at 920px 40px\)$/);
+    assert.equal(site.styles.get('--origin'), '500px 400px');
+    assert.equal(site.sky.style.filter, 'url(#page-field)');
+    site.frame(80);
     const early = parseFloat(site.styles.get('--radius'));
-    site.frame(160);
+    for (let time = 160; time <= 400; time += 80) site.frame(time);
     assert.ok(parseFloat(site.styles.get('--radius')) > early);
+    assert.ok(Math.abs(site.attrs.get('feDisplacementMap.scale')) > 0);
+    assert.equal(site.theme(), from);
+    site.frame(480);
+    assert.equal(site.theme(), target);
     assert.notEqual(site.storage.get('gudu-theme'), target);
-    for (let time = 240; time <= 960; time += 80) site.frame(time);
+    for (let time = 560; time <= 960; time += 80) site.frame(time);
     assert.equal(site.theme(), target);
     assert.equal(site.storage.get('gudu-theme'), target);
-    assert.ok(!site.classes.has('is-page-lens') && !site.styles.has('--lens-clip'));
+    assert.ok(!site.classes.has('is-page-lens'));
+    assert.equal(site.layers.size, 0);
+    assert.equal(site.sky.style.filter, 'none');
   }
   assert.deepEqual(site.writes, ['light', 'dark']);
 });
 
-await test('a click retargeted to the page mid-lens can reverse within the toggle bounds', async () => {
+await test('the editor lens fits the writing pane and settles before input', () => {
+  const site = headerPage({ scene: 'editor' });
+  site.button.click();
+  assert.equal(site.layers.size, 1);
+  assert.ok(site.attrs.has('data-paper'));
+  assert.equal(site.styles.get('--origin'), '240px 360px');
+  site.windowListeners.get('beforeinput')();
+  assert.equal(site.layers.size, 0);
+  assert.deepEqual(site.writes, ['light']);
+});
+
+await test('a second press can reverse after the palette changes, even without SVG filters', () => {
   const site = headerPage();
   site.button.click();
-  await Promise.resolve();
-  site.frame(80);
-  site.frame(160);
-  const click = clientX => site.windowListeners.get('click')({
-    target: site.root, clientX, clientY: 40, stopImmediatePropagation() {},
-  });
-  click(410);
-  click(920);
-  for (let time = 240; time <= 480; time += 80) site.frame(time);
+  for (let time = 80; time <= 560; time += 80) site.frame(time);
+  assert.equal(site.theme(), 'light');
+  const radius = parseFloat(site.styles.get('--radius'));
+  site.button.click();
+  site.frame(640);
+  assert.equal(site.layers.size, 1);
+  assert.ok(parseFloat(site.styles.get('--radius')) < radius);
+  for (let time = 720; time <= 1200; time += 80) site.frame(time);
+  assert.equal(site.layers.size, 0);
   assert.ok(!site.classes.has('is-page-lens'));
   assert.equal(site.theme(), 'dark');
   assert.deepEqual(site.writes, []);
 });
 
-await test('header switches settle immediately when reduced, unsupported, scrolled or resized', async () => {
-  for (const settings of [{ reduced: true }, { transitions: false }, { event: 'wheel' }, { event: 'resize' }]) {
+await test('no background, reduced motion, hidden tabs and interruptions settle immediately', () => {
+  for (const settings of [{ scene: 'none' }, { reduced: true }, { hidden: true }, { event: 'wheel' }, { event: 'resize' }]) {
     const site = headerPage(settings);
     site.button.click();
     if (settings.event) site.windowListeners.get(settings.event)();
-    await Promise.resolve();
     assert.equal(site.theme(), 'light');
     assert.deepEqual(site.writes, ['light']);
+    assert.equal(site.layers.size, 0);
     assert.ok(!site.classes.has('is-page-lens'));
   }
 });
@@ -248,9 +303,13 @@ await test('pages pick their theme before any stylesheet and pair every logo wit
       assert.match(html, /<figure class="black-hole"[^>]*>(?:(?!<\/figure>)[\s\S])*<button class="black-hole-switch" type="button" data-theme-toggle aria-label="日间模式" aria-pressed="false"><\/button>\s*<\/figure>/,
         'the black sphere is a labelled button inside the black hole figure');
       assert.match(html, /js\/theme-lens\.js/, 'the hero retains its own lens');
-    } else assert.doesNotMatch(html, /js\/theme-jets\.js/, `${path} needs no beam controller`);
-    assert.match(html, /<script src="[^"]*js\/page-lens\.js[^"]*" defer><\/script>/, `${path} animates its header toggle`);
-    assert.match(html, /href="[^"]*css\/page-lens\.css/, `${path} loads the lens styles`);
+      assert.match(html, /css\/theme-lens\.css/, 'the hero uses its background lens styles');
+      assert.doesNotMatch(html, /(?:js|css)\/page-lens\./, 'chapters share the live scene');
+    } else {
+      assert.doesNotMatch(html, /js\/theme-jets\.js/, `${path} needs no beam controller`);
+      assert.match(html, /<script src="[^"]*js\/page-lens\.js[^"]*" defer><\/script>/, `${path} animates its header toggle`);
+      assert.match(html, /href="[^"]*css\/page-lens\.css/, `${path} loads the lens styles`);
+    }
     const logos = html.match(/<img class="brand-logo"/g)?.length ?? 0;
     assert.ok(logos > 0);
     assert.equal(html.match(/<img class="brand-logo brand-logo-day"/g)?.length, logos, `${path} pairs each logo`);
