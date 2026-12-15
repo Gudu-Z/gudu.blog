@@ -13,7 +13,12 @@
     uniform vec4 u_camera, u_previousCamera; // zoom, anchor x/y, drift seconds
     uniform vec2 u_pointer, u_previousPointer;
     uniform vec2 u_pan;          // CSS px the sky has turned down, now and before
-    uniform float u_trails, u_amount, u_gain;
+    uniform float u_trails, u_amount;
+    uniform vec4 u_night, u_day;  // RGB and gain from the shared sky palette
+    uniform vec4 u_theme;        // lens active, day, fade, opening
+    uniform vec4 u_front;        // centre, radius and width in stage CSS pixels
+    uniform float u_pull;        // radial pull
+    varying vec3 v_color;
     uniform vec4 u_quiet;        // padded CSS bounds; inverted when absent
     varying vec3 v_tile;
     varying vec2 v_maskPixel, v_phase;
@@ -33,13 +38,30 @@
     }
 
     void main() {
+      vec4 tone = mix(u_night, u_day, u_theme.y);
+      v_color = tone.rgb;
       vec2 cell, previousCell;
       vec2 p = position(u_camera, u_pointer, u_pan.x, cell);
+      if (u_theme.x > 0.0) {
+        // Move the whole star with the same travelling wave as the title.
+        // Assign its theme at the resulting position so the edge stays on
+        // the page's visible boundary, even as a star crosses it.
+        vec2 offset = p - u_front.xy;
+        float distance = length(offset);
+        float t = (distance - u_front.z) / u_front.w;
+        p -= offset / max(distance, 1.0) * (u_pull * exp(-t * t));
+        float inside = 1.0 - smoothstep(-8.0, 8.0, length(p - u_front.xy) - u_front.z);
+        float day = mix(1.0 - inside, inside, u_theme.w);
+        tone = mix(u_night, u_day, day);
+        // Soften the star as it changes polarity on the passing front.
+        tone.a *= 1.0 - 2.4 * day * (1.0 - day);
+        v_color = tone.rgb;
+      }
       vec2 from = position(u_previousCamera, u_previousPointer, u_pan.y, previousCell);
       vec2 delta = p - from;
       float travel = length(delta);
       bool trail = u_trails > 0.0 && all(equal(cell, previousCell)) && travel > 1.2 && travel < 90.0;
-      v_alpha = min(1.0, a_sprite.x * u_gain);
+      v_alpha = min(1.0, a_sprite.x * tone.a * u_theme.z);
       if (u_amount < 1.0 && u_quiet.x <= u_quiet.z) {
         float outside = length(max(max(u_quiet.xy - p, p - u_quiet.zw), vec2(0.0)));
         v_alpha *= 1.0 - 0.85 * max(0.0, 1.0 - outside / 16.0) * (1.0 - u_amount);
@@ -70,7 +92,7 @@
     uniform sampler2D u_atlas;
     uniform vec2 u_atlasSize;
     uniform float u_tileSize;
-    uniform vec3 u_color;
+    varying vec3 v_color;
     varying vec3 v_tile;
     varying vec2 v_maskPixel, v_phase, v_local, v_direction;
     varying float v_alpha, v_radius, v_length;
@@ -101,7 +123,7 @@
                        mix(discMask(phase + vec2(0, 1)), discMask(phase + 1.0), blend.x), blend.y);
       }
       float alpha = v_alpha * coverage;
-      gl_FragColor = vec4(u_color * alpha, alpha);
+      gl_FragColor = vec4(v_color * alpha, alpha);
     }`;
 
   function programFor(gl) {
@@ -190,10 +212,10 @@
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.DITHER);
-      this.tones = [false, true].map(day => {
+      for (const day of [false, true]) {
         const { color, gain } = window.StarSky.tone({ day });
-        return { color: color.split(',').map(channel => Number(channel) / 255), gain };
-      });
+        gl.uniform4f(day ? this.u.u_day : this.u.u_night, ...color.split(',').map(channel => Number(channel) / 255), gain);
+      }
     }
 
     get lost() { return this.gl.isContextLost(); }
@@ -295,7 +317,8 @@
     render(state) {
       if (this.lost || !this.width || !this.height || !this.stars) return false;
       const previous = this.previous || state;
-      if (this.previous && Object.keys(state).every(key => previous[key] === state[key])) return true;
+      if (this.previous && !state.transition && !previous.transition
+          && Object.keys(state).every(key => previous[key] === state[key])) return true;
       const gl = this.gl, u = this.u;
       gl.uniform4f(u.u_camera, state.zoom, state.anchorX, state.anchorY, state.time);
       gl.uniform4f(u.u_previousCamera, previous.zoom, previous.anchorX, previous.anchorY, previous.time);
@@ -307,9 +330,12 @@
       const quiet = state.quiet;
       if (quiet) gl.uniform4f(u.u_quiet, quiet.left - 8, quiet.top - 6, quiet.left + quiet.width + 8, quiet.top + quiet.height + 6);
       else gl.uniform4f(u.u_quiet, 1, 1, 0, 0);
-      const tone = this.tones[Number(state.day)];
-      gl.uniform3fv(u.u_color, tone.color);
-      gl.uniform1f(u.u_gain, tone.gain * state.fade);
+      const front = state.transition;
+      if (front) {
+        gl.uniform4f(u.u_front, front.x, front.y, front.radius, front.width);
+        gl.uniform1f(u.u_pull, front.pull);
+      }
+      gl.uniform4f(u.u_theme, Number(Boolean(front)), Number(state.day), state.fade, front?.opening ? 1 : 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.drawArrays(gl.TRIANGLES, 0, this.stars.length * 6);
       this.previous = { ...state };

@@ -644,6 +644,13 @@ await test('GPU preparation stays behind the loader and the scene responds as so
   assert.ok(site.last.x > 0, 'camera input works before the title entrance finishes');
 });
 
+await test('a reveal with no title animation still unlocks the hero controls', () => {
+  const site = browser({ loading: true });
+  site.root.classList.remove('has-site-intro');
+  site.page(4000, 'site:revealed');
+  assert.equal(site.hero.classList.contains('intro-complete'), true);
+});
+
 await test('loading waits for first GPU completion, and repeated reveal events do not recreate the renderer', async () => {
   const site = browser({ loading: true });
   site.warmup(1100);

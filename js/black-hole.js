@@ -30,6 +30,12 @@
     // How far the camera looks up from the hole, in radians (see setPitch).
     uniform float u_pitch;
     uniform float u_day;
+    #ifdef THEME_LENS
+      uniform vec4 u_switch; // active, elapsed fraction, towards day, daylight
+      uniform vec4 u_wave;   // radius, falloff, deflection and pixel size in screen units
+      float localDay;
+      #define u_day localDay
+    #endif
     #ifdef BEAM
       // During the day/night switch (js/theme-jets.js) each pixel takes its
       // theme from the beam's mask instead: day where the beam is seen, night
@@ -503,6 +509,23 @@
         right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
         up = cross(right, forward);
       #endif
+      #ifdef THEME_LENS
+        localDay = u_switch.w;
+        float tSwitch = u_switch.y;
+        float toDay = u_switch.z;
+        float radial = length(screen);
+        float front = radial - u_wave.x;
+        if (u_switch.x == 1.0) {
+          float inside = (1.0 - smoothstep(-0.025, 0.025, front)) * smoothstep(0.075, 0.14, tSwitch);
+          localDay = mix(1.0 - toDay, toDay, inside);
+          float d = front / u_wave.y;
+          float pulse = smoothstep(0.0, 0.10, tSwitch) * (1.0 - smoothstep(0.10, 0.30, tSwitch));
+          // Shift the camera rays before tracing. The lens therefore bends
+          // the orbit, the shadow silhouette and the escaping sky together.
+          screen *= 1.0 + u_wave.z * exp(-d * d) / max(radial, 0.09)
+            + 0.053 * pulse * exp(-18.0 * (radial - 0.33) * (radial - 0.33));
+        }
+      #endif
       vec3 direction = normalize(forward * focal + screen.x * right + screen.y * up);
       RayHit hit = traceRay(origin, direction);
       hit = orientSky(hit, origin, direction, right, up, forward, screenRoll);
@@ -628,6 +651,23 @@
         }
         light = mix(light, samples / sampleCount, edgeAA);
       }
+      #ifdef THEME_LENS
+        if (u_switch.x > 0.0) {
+          vec3 warm = vec3(1.0, 0.84, 0.59);
+          float pulse = sin(PI * tSwitch);
+          float delta = abs(sqrt(h2) - 2.588) * 0.128;
+          float ringWidth = max(0.0023, 0.75 * u_wave.w);
+          float rim = exp(-delta / ringWidth);
+          float halo = exp(-delta * 48.0);
+          float clear = hit.material > 0.5 && hit.order < 0.5 ? 1.0 - hit.alpha : 1.0;
+          float focus = smoothstep(0.0, 0.11, tSwitch) * (1.0 - smoothstep(0.22, 0.45, tSwitch));
+          float edge = exp(-abs(front) * 44.0) + 0.24 * exp(-abs(front) * 12.0);
+          float gleam = clear * focus * (1.25 * rim + 0.48 * halo)
+            + 0.56 * pulse * edge * smoothstep(0.08, 0.24, tSwitch);
+          vec3 hue = mix(vec3(0.44, 0.64, 0.88), warm, toDay);
+          light = mix(light, vec4(hue, 1.0), clamp(gleam, 0.0, 1.0));
+        }
+      #endif
       // Internal targets contain premultiplied light. The final pass converts
       // to straight alpha exactly once for the transparent WebGL canvas.
       if (u_ink < 0.5 && hit.material > -0.5) {
@@ -1028,8 +1068,9 @@
   `;
 
   class BlackHole {
-    constructor(canvas, { style = 'minimal', orbit = false } = {}) {
+    constructor(canvas, { style = 'minimal', orbit = false, lens = false } = {}) {
       this.canvas = canvas;
+      this.lens = lens;
       // The debug page (debug/black-hole.html) orbits its own camera; the
       // site's pages never compile it in.
       this.orbit = orbit ? { inclination: 81 * Math.PI / 180, azimuth: 0, roll: 18 * Math.PI / 180, distance: 31.78443 } : null;
@@ -1253,7 +1294,7 @@
         const specialize = source => (this.orbit ? '#define ORBIT\n' : '') + source.replace('uniform float u_ink;',
           `const float u_ink = ${style === 'ink' ? '1.0' : '0.0'};`);
         const theme = {
-          scene: this.program(specialize(sceneSource)),
+          scene: this.program((this.lens && style === 'minimal' ? '#define THEME_LENS\n' : '') + specialize(sceneSource)),
           composite: this.program(specialize(compositeSource)),
           bloom: null,
           particleSky: null,
@@ -1519,7 +1560,7 @@
       gl.uniform1i(program.uniforms[name], index);
     }
 
-    render(time, x, y, chapter = this.chapter, entranceGlow = 0) {
+    render(time, x, y, chapter = this.chapter, entranceGlow = 0, transition = null) {
       this.chapter = Math.max(0, Math.min(1, Number(chapter) || 0));
       this.pointer = [Number(x) || 0, Number(y) || 0];
       entranceGlow = Math.max(0, Math.min(1, Number(entranceGlow) || 0));
@@ -1577,7 +1618,14 @@
       gl.uniform1f(scene.uniforms.u_chapter, this.chapter);
       gl.uniform1f(scene.uniforms.u_pitch, this.pitch);
       if (orbit) gl.uniform4fv(scene.uniforms.u_orbit, orbit);
-      if (!beam) gl.uniform1f(scene.uniforms.u_day, this.day);
+      if (scene.uniforms.u_switch != null) {
+        gl.uniform4f(scene.uniforms.u_switch, Number(Boolean(transition)), transition?.progress || 0,
+          Number(Boolean(transition?.opening)), transition?.day ?? this.day);
+        if (transition) {
+          const { radius, width, pull, scale } = transition;
+          gl.uniform4f(scene.uniforms.u_wave, radius / scale, width / scale, pull / scale, 2 * crop[3] / this.height);
+        }
+      } else if (!beam) gl.uniform1f(scene.uniforms.u_day, this.day);
       // ANGLE can retain samplers from an unreachable theme branch. Bind all
       // reflected samplers explicitly so none keeps unit 0's previous scene
       // attachment, which would form a feedback loop on the next draw.
@@ -1589,7 +1637,8 @@
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       // A full daylight frame inks the disk instead of lighting it: no glow.
-      if (this.style !== 'ink' && (this.day < 1 || beam)) {
+      const daylight = transition?.day ?? this.day;
+      if (this.style !== 'ink' && (daylight < 1 || beam)) {
         this.use(bloom, this.bloomTarget);
         this.texture(bloom, 'u_scene', this.sceneTarget.texture, 0);
         if (beam) this.texture(bloom, 'u_beamMask', this.beamPrograms.target.texture, 1);
@@ -1617,7 +1666,7 @@
         gl.uniform3fv(composite.uniforms.u_beamPaper, beam.paper);
         gl.uniform4fv(composite.uniforms.u_beamFlash, beam.flash);
         gl.uniform4fv(composite.uniforms.u_beamTint, beam.tint);
-      } else gl.uniform1f(composite.uniforms.u_day, this.day);
+      } else gl.uniform1f(composite.uniforms.u_day, daylight);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       if (this.gpuQuery) this.timerQuery.endQueryEXT(this.timerQuery.TIME_ELAPSED_EXT);
       if (this.webgl2) {

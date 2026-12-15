@@ -1,0 +1,21 @@
+/* The incoming sky sits below both live canvases. The heading inverts
+   against the passing front without a snapshot or a second text layer. */
+.title-lens-glyph { display: inline-block; transform-origin: 0 0; }
+.hero-stage[data-transition]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  color-scheme: var(--incoming);
+  background: radial-gradient(ellipse at 70% 58%, light-dark(#c6d1da16, #14232e16), transparent 48%), var(--space);
+  mask-image: var(--reveal, none);
+  opacity: var(--coverage, 1);
+}
+.hero-stage[data-transition] .hero-heading {
+  mix-blend-mode: difference;
+  color: light-dark(#fafbfd, #fafbfd);
+}
+.hero-stage[data-transition] .live-clock { color: light-dark(#a0a9b0, #a0a9b0); }
+.hero-stage[data-transition] .title-period { --red: var(--cursor-ink); }
+.hero-stage[data-transition] .clock-dot { --red: var(--clock-ink); }

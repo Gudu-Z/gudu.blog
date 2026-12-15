@@ -1,7 +1,10 @@
 (() => {
   'use strict';
   const hero = document.querySelector('.hero');
+  const titleLens = window.TitleLens ? new window.TitleLens(hero) : null;
   const stage = document.querySelector('#hero-stage') || hero;
+  const transitions = window.ThemeLens;
+  let steppingTheme = false;
   const stars = document.querySelector('#starfield');
   const context = stars.getContext('2d');
   const gpuStars = document.querySelector('#starfield-gpu');
@@ -110,6 +113,9 @@
     // can still replace it, but no startup waiter should outlive the loader.
     settleScene(false);
     loading = false;
+    // A return from an article or a loader timeout can omit the title's
+    // entrance entirely. In that case there is no animationend to wait for.
+    if (!document.documentElement.classList.contains('has-site-intro')) finishIntro();
     start();
     updateTitleBlink();
   }
@@ -137,7 +143,7 @@
       if (!pageActive || !visible || document.hidden) return;
       rendererStarted = true;
       try {
-        const renderer = new window.BlackHole(blackHoleCanvas, { style: blackHoleStyle });
+        const renderer = new window.BlackHole(blackHoleCanvas, { style: blackHoleStyle, lens: Boolean(transitions) });
         renderer.setDay?.(isDay() ? 1 : 0);
         blackHole = renderer;
         renderer.onRestore = () => {
@@ -257,6 +263,7 @@
       starQuiet = quiet;
       starFrame = null;
     }
+    titleLens?.resize();
     blackHole?.resize();
     draw();
   }
@@ -380,6 +387,7 @@
           zoom: starZoom(), anchorX: starAnchor?.x ?? 0, anchorY: starAnchor?.y ?? 0,
           pointerX: pointer.x, pointerY: pointer.y, amount: introAmount, introMoving,
           quiet: starQuiet, time: phase, day, fade: day ? 1 - 0.6 * chapterProgress : 1, pan: skyPan(),
+          transition: transitions?.current,
         })) {
           if (driftEpoch === null) {
             // Reduced motion gives all properties a brief transition. A lost
@@ -409,6 +417,8 @@
 
   function drawParallax(time) {
     drawSky(time);
+    const wave = transitions?.current;
+    if (wave || titleLens?.wave) titleLens?.update(wave);
     if (pointer.x !== layerX || pointer.y !== layerY) {
       layerX = pointer.x;
       layerY = pointer.y;
@@ -424,10 +434,16 @@
     drawTimer = 0;
     if (!pageActive || document.hidden) return false;
     if (shouldHoldScene()) { holdScene(); return false; }
+    if (transitions?.target) {
+      // Settling the lens dispatches site:theme synchronously. Let this
+      // frame draw its new colors without recursively submitting a second.
+      steppingTheme = true;
+      try { transitions.step(); } finally { steppingTheme = false; }
+    }
     drawParallax(time);
     blackHole?.setIntro?.(introAmount);
     blackHole?.setPitch?.(catalogAmount * catalogPitch);
-    const submitted = blackHole?.render(time, pointer.x, -pointer.y, chapterProgress, entranceGlow);
+    const submitted = blackHole?.render(time, pointer.x, -pointer.y, chapterProgress, entranceGlow, transitions?.current);
     if (submitted === true) drawnFrames++;
     if (submitted === true && !sceneSettled) {
       firstFrameSubmitted = true;
@@ -488,7 +504,7 @@
     const delta = lastTime ? Math.min(timestamp - lastTime, 100) : 16;
     lastTime = timestamp;
     // About 110 ms of damping keeps direction changes responsive at any refresh rate.
-    const ease = 1 - Math.exp(-delta * 0.009);
+    const ease = transitions?.target ? 0 : 1 - Math.exp(-delta * 0.009);
     pointer.x += (pointer.targetX - pointer.x) * ease;
     pointer.y += (pointer.targetY - pointer.y) * ease;
     const settled = Math.abs(pointer.targetX - pointer.x) < 0.001 && Math.abs(pointer.targetY - pointer.y) < 0.001;
@@ -497,7 +513,7 @@
       pointer.y = pointer.targetY;
     }
     const requestedInterval = animated
-      ? blackHole.getFrameInterval?.(((!settled || introMoving) && chapterProgress === 0) || catalogMoving)
+      ? blackHole.getFrameInterval?.(((!settled || introMoving || Boolean(transitions?.target)) && chapterProgress === 0) || catalogMoving)
         ?? blackHole.frameInterval : 1000 / 60;
     const frameInterval = Number.isFinite(requestedInterval) && requestedInterval > 0
       ? requestedInterval : 1000 / 30;
@@ -657,7 +673,7 @@
     // Refresh the fallback artwork, then leave ink for day mode if needed.
     blackHoleStyle = blackHoleTheme?.apply(blackHoleStyle) || blackHoleStyle;
     updateBlackHoleTheme();
-    if (pageActive && visible && !document.hidden && (paused || !frame)) draw();
+    if (!steppingTheme && pageActive && visible && !document.hidden && (paused || !frame)) draw();
   });
 
   window.addEventListener('site:chapter', event => {

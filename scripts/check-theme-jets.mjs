@@ -334,3 +334,90 @@ await test('the beam leaves the hole along the spin axis, rolled with the disk, 
   assert.ok(top[0] > bottom[0], 'from the top right corner it leans so as to cross the page');
   page.finish();
 });
+
+
+// Load the same click handler and controllers used by the home page.
+const lensScripts = (await Promise.all(['site-theme', 'theme-lens'].map(name =>
+  readFile(new URL(`../js/${name}.js`, import.meta.url), 'utf8')))).concat(source).join('\n');
+
+function loadLens({ reduced = false, live = true, style = 'minimal' } = {}) {
+  let now = 0;
+  const writes = [], styles = new Map();
+  const sphere = { setAttribute() {} };
+  const canvas = new EventTarget(), motion = Object.assign(new EventTarget(), { matches: reduced });
+  const stage = {
+    style: { setProperty: (key, value) => styles.set(key, value), removeProperty: key => styles.delete(key) },
+    dataset: {}, closest: () => stage,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 800 }),
+    querySelector: selector => selector === '.black-hole-switch' ? sphere : stage,
+  };
+  const document = Object.assign(new EventTarget(), {
+    documentElement: { dataset: { blackHoleStyle: style }, classList: { add() {}, remove() {} } },
+    querySelectorAll: () => [sphere],
+    querySelector: selector => selector === '#hero-stage' ? stage : selector === '#black-hole-canvas' ? canvas : null,
+    closest: () => sphere,
+  });
+  const window = Object.assign(new EventTarget(), {
+    location: { search: '' }, SiteBlackHole: { live: () => live, jetCamera: () => heroCamera(18 * degree) },
+  });
+  runInNewContext(lensScripts, {
+    window, location: window.location, document, CustomEvent, URLSearchParams, CSS: { supports: () => true },
+    localStorage: { getItem: () => 'dark', setItem: (key, value) => writes.push([key, value]) },
+    matchMedia: () => motion, performance: { now: () => now },
+    requestAnimationFrame() {}, cancelAnimationFrame() {},
+  });
+  const lens = window.ThemeLens;
+  return {
+    lens, writes, stage,
+    click() { document.dispatchEvent(new Event('click')); },
+    frame() { now += 32; lens.step(); },
+    finish() { for (let i = 0; i < 40 && lens.target; i++) this.frame(); },
+    resize() { window.dispatchEvent(new Event('resize')); },
+    assertSettled(theme) {
+      assert.equal(window.SiteTheme.current, theme);
+      assert.equal(lens.target, undefined);
+      assert.equal(lens.current, undefined);
+      assert.equal(stage.dataset.transition, undefined);
+      assert.equal(styles.size, 0);
+    },
+  };
+}
+
+await test('the default hero lens saves only completed switches, in both directions', () => {
+  const site = loadLens();
+  for (const [i, target] of ['light', 'dark'].entries()) {
+    site.click();
+    site.frame();
+    assert.equal(site.lens.target, target);
+    assert.equal(site.stage.dataset.transition, 'lens');
+    assert.equal(site.lens.current.opening, target === 'light');
+    assert.equal(site.writes.length, i);
+    site.finish();
+    site.assertSettled(target);
+    assert.deepEqual(site.writes[i], ['gudu-theme', target]);
+  }
+});
+
+await test('a second click retraces the lens without writing a transient theme', () => {
+  const site = loadLens();
+  site.click();
+  for (let i = 0; i < 9; i++) site.frame();
+  const radius = site.lens.current.radius;
+  site.click();
+  assert.equal(site.lens.current.radius, radius);
+  site.frame();
+  assert.ok(site.lens.current.radius < radius);
+  site.finish();
+  site.assertSettled('dark');
+  assert.deepEqual(site.writes, []);
+});
+
+await test('reduced motion, static scenes, ink and resize settle the requested theme', () => {
+  for (const settings of [{ reduced: true }, { live: false }, { style: 'ink' }, {}]) {
+    const site = loadLens(settings);
+    site.click();
+    if (!Object.keys(settings).length) { site.frame(); site.resize(); }
+    site.assertSettled('light');
+    assert.deepEqual(site.writes, [['gudu-theme', 'light']]);
+  }
+});

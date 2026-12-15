@@ -674,6 +674,7 @@
   }
 
   function request(next, button) {
+    if (!session && window.ThemeLens?.request(next, button)) return;
     if (session) {
       if (session.ending) session.queued = next;
       else heading = next === 'light' ? 1 : -1;
@@ -688,6 +689,8 @@
   theme.useSwitcher({
     request,
     get target() {
+      const target = window.ThemeLens?.target;
+      if (target) return target;
       if (session?.queued) return session.queued;
       return heading > 0 ? 'light' : heading < 0 ? 'dark' : null;
     },
