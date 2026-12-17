@@ -32,6 +32,7 @@
     uniform float u_day;
     #ifdef THEME_LENS
       uniform vec4 u_switch; // active, elapsed fraction, towards day, daylight
+      uniform float u_afterimage;
       uniform vec4 u_wave;   // radius, falloff, deflection and pixel size in screen units
       float localDay;
       #define u_day localDay
@@ -666,6 +667,19 @@
             + 0.56 * pulse * edge * smoothstep(0.08, 0.24, tSwitch);
           vec3 hue = mix(vec3(0.44, 0.64, 0.88), warm, toDay);
           light = mix(light, vec4(hue, 1.0), clamp(gleam, 0.0, 1.0));
+          // Keep the afterimage attached to the traced disk. Its fine
+          // structure and lensed sky return as the iris readjusts.
+          if (u_afterimage > 0.0) {
+            float persistence = u_afterimage * u_chapter;
+            if (hit.material > 0.5) {
+              vec3 rimColor = mix(vec3(0.92,0.62,0.35),vec3(1.0,0.965,0.84),toDay);
+              vec3 radiant = mix(light.rgb, light.a - light.rgb, toDay);
+              vec3 trace = min(vec3(light.a), (radiant * 1.7 + vec3(.08 * light.a)) * rimColor);
+              light.rgb = mix(light.rgb, mix(trace, light.a * rimColor, toDay), .92 * persistence);
+            } else if (primarySky) {
+              light *= 1.0 - .9 * persistence;
+            }
+          }
         }
       #endif
       // Internal targets contain premultiplied light. The final pass converts
@@ -1619,6 +1633,7 @@
       gl.uniform1f(scene.uniforms.u_pitch, this.pitch);
       if (orbit) gl.uniform4fv(scene.uniforms.u_orbit, orbit);
       if (scene.uniforms.u_switch != null) {
+        gl.uniform1f(scene.uniforms.u_afterimage, transition?.afterimage || 0);
         gl.uniform4f(scene.uniforms.u_switch, Number(Boolean(transition)), transition?.progress || 0,
           Number(Boolean(transition?.opening)), transition?.day ?? this.day);
         if (transition) {

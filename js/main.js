@@ -306,11 +306,12 @@
 
   function drawStars() {
     if (!pageActive || document.hidden || !context) return;
-    const day = isDay();
+    const wave = transitions?.current;
+    const day = wave?.skyDay != null ? wave.skyDay >= .5 : isDay();
     const zoom = starZoom();
     // By day the dark points read as dust on the chapters' pale panels, so
     // they fade to two fifths as the chapters arrive; the hero keeps them all.
-    const fade = day ? 1 - 0.6 * chapterProgress : 1;
+    const fade = (day ? 1 - 0.6 * chapterProgress : 1) * (1 - .92 * (wave?.starLoss ?? 0));
     const pan = skyPan();
     if (starFrame && starFrame.x === pointer.x && starFrame.y === pointer.y && starFrame.zoom === zoom
         && starFrame.amount === introAmount && starFrame.style === blackHoleStyle && starFrame.day === day
@@ -383,11 +384,13 @@
         const epoch = driftEpoch ?? time - driftTime;
         const phase = time - epoch;
         const day = isDay();
+        const wave = transitions?.current;
+        const fade = (1 - 0.6 * chapterProgress * (wave?.skyDay ?? Number(day))) * (1 - .92 * (wave?.starLoss ?? 0));
         if (starField.render({
           zoom: starZoom(), anchorX: starAnchor?.x ?? 0, anchorY: starAnchor?.y ?? 0,
           pointerX: pointer.x, pointerY: pointer.y, amount: introAmount, introMoving,
-          quiet: starQuiet, time: phase, day, fade: day ? 1 - 0.6 * chapterProgress : 1, pan: skyPan(),
-          transition: transitions?.current,
+          quiet: starQuiet, time: phase, day, fade, pan: skyPan(),
+          transition: wave,
         })) {
           if (driftEpoch === null) {
             // Reduced motion gives all properties a brief transition. A lost

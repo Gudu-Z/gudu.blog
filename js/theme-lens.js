@@ -16,8 +16,8 @@
     return t * t * (3 - 2 * t);
   };
   let run = null;
-  // Invert the radius easing once per visible surface. This gives glass
-  // the same response time near the hole and at the far edges of the sky.
+  // Loose headings and controls follow the sky. Each glass face keeps its
+  // original pigment until the lens has cleared the entire viewport.
   function surfaces(camera, rect, near, travel) {
     const parts = [];
     const vertical = document.documentElement.classList.contains('has-vertical-chapters');
@@ -44,34 +44,99 @@
       const right = Math.min(rect.left + rect.width, bounds.right);
       const bottom = Math.min(rect.top + rect.height, bounds.bottom);
       if (right <= left || bottom <= top) continue;
-      // A wide sheet responds to light across its area. Loose type tracks
-      // the light at the glyphs rather than the full link's hit area.
-      const distance = Math.hypot((left + right) / 2 - camera.x, (top + bottom) / 2 - camera.y,
-        panel ? (right - left) * 0.36 : 0, panel ? (bottom - top) * 0.36 : 0);
-      const span = panel ? 0.21 : 0.095;
+      if (panel) {
+        parts.push({ element, panel });
+        continue;
+      }
+      const distance = Math.hypot((left + right) / 2 - camera.x, (top + bottom) / 2 - camera.y);
+      const span = 0.095;
       const center = Math.min(1 - span, Math.max(span, arrival(distance)));
       parts.push({ element, center, span, panel });
     }
     return parts;
   }
-  function illuminate(parts, t, destination) {
+  function fieldLayer(camera, opening) {
+    const layer = document.createElement('div');
+    layer.className = opening ? 'field-optics field-day' : 'field-optics field-night';
+    layer.hidden = true;
+    layer.setAttribute('aria-hidden', 'true');
+    layer.style.setProperty('--source-x', camera.x + 'px');
+    layer.style.setProperty('--source-y', camera.y + 'px');
+    document.body.append(layer);
+    return layer;
+  }
+
+  // One optical response for the composed page, including the header and
+  // ruler. The disk's afterimage and the stars use this same clock in WebGL.
+  function expose(t, ms, pigment) {
+    const { layer, front, change, recovery } = run;
+    const light = front.opening;
+    const onset = smooth(0.10, 1, smooth(0.075, 1, t));
+    const peak = change * 0.53;
+    const shock = smooth(-221, peak, ms);
+    const age = Math.max(0, ms - peak);
+    const tail = 1 - smooth(change + 0.70 * recovery, change + recovery, ms);
+    const decay = tau => Math.exp(-age / tau) * tail;
+    const gain = (0.21 * onset + 0.79 * shock) * (0.74 * decay(light ? 136 : 205) + 0.26 * decay(light ? 384 : 530));
+    const focus = (0.10 * onset + 0.90 * shock) * decay(light ? 173 : 238);
+    const edge = (0.15 * onset + 0.85 * shock) * decay(light ? 318 : 460);
+    front.afterimage = (light ? 0.74 : 1) * shock * decay(light ? 174 : 405);
+    front.starLoss = focus * 0.75;
+    layer.hidden = edge < 0.0005 && gain < 0.0005;
+    if (layer.hidden) return;
+
+    const contrast = 1 - (light ? 0.83 - 0.21 * pigment : 0.11) * gain;
+    const brightness = light ? 1 + (0.86 - 0.21 * pigment) * gain : 1 - 0.80 * gain;
+    const saturation = 1 - (light ? 0.64 : 0.81) * gain;
+    const blur = (light ? 3.55 : 2.65) * focus + edge * 0.38;
+    layer.style.setProperty('--optics', 'blur(' + blur.toFixed(2) + 'px) saturate(' + saturation.toFixed(4)
+      + ') contrast(' + contrast.toFixed(4) + ') brightness(' + brightness.toFixed(4) + ')');
+    layer.style.setProperty('--bloom', gain.toFixed(4));
+    layer.style.setProperty('--edge', edge.toFixed(4));
+    // Central vision recovers first. The light source still follows the hole
+    // even when its projected centre falls below the open catalog.
+    const core = smooth(29, 29 + (light ? 260 : 370), age);
+    const middle = smooth(85, 85 + (light ? 342 : 493), age);
+    layer.classList.toggle('field-recovering', core > 0);
+    layer.style.setProperty('--core', (1 - core).toFixed(4));
+    layer.style.setProperty('--mid', (1 - middle * 0.91).toFixed(4));
+  }
+
+  function illuminate(elapsed) {
+    const { parts, front, sweep, change } = run;
+    const ms = elapsed - sweep;
+    const t = Math.min(1, elapsed / sweep);
+    const pigment = smooth(8, change, ms);
+    expose(t, ms, pigment);
+    const alpha = (front.opening ? 0.88 : 0.88 - 0.35 * pigment * front.afterimage).toFixed(4);
     for (const part of parts) {
       const { element, center, span, panel } = part;
-      const amount = smooth(center - span, center + span, t);
+      const amount = panel ? pigment : smooth(center - span, center + span, t);
+      if (panel && part.alpha !== alpha) {
+        element.style.setProperty('--lens-alpha', alpha);
+        part.alpha = alpha;
+      }
       if (amount === part.amount) continue;
       part.amount = amount;
-      const day = destination === 'light' ? amount : 1 - amount;
+      const day = front.opening ? amount : 1 - amount;
       element.style.setProperty(part.edge ? '--lens-edge-day' : '--lens-day', (day * 100).toFixed(2) + '%');
       if (part.edge) continue;
-      // Shorter ink response avoids leaving grey text on grey glass.
-      const ink = smooth(panel ? 0.34 : 0.16, panel ? 0.60 : 0.84, day);
+      let ink = smooth(0.16, 0.84, day);
+      if (panel) {
+        // Account for the incoming sky through the glass at the ink crossover.
+        const luma = (12 + 222 * day) * 0.88 + (front.opening ? 239 : 11) * 0.12;
+        ink = Number(luma >= 117);
+        const contrast = 1 - smooth(0, 72, Math.abs(luma - 117));
+        element.style.setProperty('--lens-contrast', (contrast * 100).toFixed(2) + '%');
+      }
       element.style.setProperty('--lens-ink', (ink * 100).toFixed(2) + '%');
       const tone = ink >= 0.5 ? 'light' : 'dark';
       if (element.dataset.lensTone !== tone) element.dataset.lensTone = tone;
     }
   }
   function clear() {
-    for (const { element, edge } of run.parts) {
+    run.layer?.remove();
+    for (const { element, edge, panel } of run.parts) {
       if (edge) {
         element.style.removeProperty('--lens-edge-day');
         continue;
@@ -79,6 +144,10 @@
       delete element.dataset.lensTone;
       element.style.removeProperty('--lens-day');
       element.style.removeProperty('--lens-ink');
+      if (panel) {
+        element.style.removeProperty('--lens-alpha');
+        element.style.removeProperty('--lens-contrast');
+      }
     }
     if (run.chapter) document.documentElement.classList.remove('is-chapter-lens');
     run = null;
@@ -102,7 +171,7 @@
       // last displayed palette, without jumping back to the last GPU frame.
       if (run.chapter && run.painted != null) {
         run.last = performance.now();
-        run.front.progress = run.painted;
+        run.elapsed = run.painted;
       }
       run.target = target;
       return true;
@@ -127,41 +196,58 @@
     const scale = camera.scale;
     const width = Math.max(45, scale * 0.19);
     const travel = far - near + width * 0.75;
+    const sweep = chapter ? 740 : 880;
+    const change = opening ? 102 : 122;
+    const recovery = opening ? 805 : 1060;
     run = {
-      last: performance.now(), near, travel, target, destination: target,
+      last: performance.now(), elapsed: 0, near, travel, target, destination: target,
+      sweep, change, recovery, duration: chapter ? sweep + change + recovery : sweep,
       chapter, progress: camera.chapterProgress, parts: chapter ? surfaces(camera, rect, near, travel) : [],
       cursor: distance('.title-period'), clock: distance('.clock-dot'),
       front: { kind: 'lens', x, y, scale, opening, progress: 0, day: Number(!opening),
         radius: near, width, pull: 0 },
     };
     if (chapter) {
-      illuminate(run.parts, 0, target);
+      run.layer = fieldLayer(camera, opening);
+      illuminate(0);
       document.documentElement.classList.add('is-chapter-lens');
     }
     return true;
   }
-  function progressAt(now) {
-    const dt = Math.min(90, now - run.last) / 880;
-    return run.front.progress + (run.destination === run.target ? dt : -dt);
+  function elapsedAt(now) {
+    const forward = run.destination === run.target;
+    const dt = now - run.last;
+    // Show at least one fully swept frame before changing the glass, even
+    // under GPU load. Once the lens rests, recover at display cadence.
+    if (forward && run.chapter) {
+      if (run.elapsed >= run.sweep) return Math.min(run.duration, run.elapsed + dt);
+      return Math.min(run.sweep, run.elapsed + Math.min(90, dt));
+    }
+    return run.elapsed + (forward ? 1 : -1) * Math.min(90, dt);
   }
   // The DOM can keep up with the display even when the GPU needs more
   // than one refresh to render the disk. Never advance the scene here.
   function paintPanels() {
     if (!run?.chapter) return;
-    run.painted = progressAt(performance.now());
-    illuminate(run.parts, run.painted, run.destination);
+    run.painted = Math.max(0, elapsedAt(performance.now()));
+    illuminate(run.painted);
   }
   function step() {
     const { front, near, travel, destination } = run;
     const now = performance.now();
-    const t = front.progress = progressAt(now);
+    const elapsed = run.elapsed = elapsedAt(now);
     run.painted = null;
     run.last = now;
-    if (t >= 1 || t < 0 || !window.SiteBlackHole.live()) { finish(); return; }
+    if (elapsed >= run.duration || elapsed < 0 || !window.SiteBlackHole.live()) { finish(); return; }
+    const t = front.progress = Math.min(1, elapsed / run.sweep);
     const { x, y, opening, scale } = front;
     const radius = front.radius = near + travel * smooth(0.075, 1, t);
-    illuminate(run.parts, t, destination);
-    const diskCoverage = smooth(0.22, 0.92, radius / scale);
+    if (run.chapter) {
+      illuminate(elapsed);
+      const coverage = smooth(0.12, 0.96, t);
+      front.skyDay = opening ? coverage : 1 - coverage;
+    }
+    const diskCoverage = t === 1 ? 1 : smooth(0.22, 0.92, radius / scale);
     front.day = opening ? diskCoverage : 1 - diskCoverage;
     front.pull = (opening ? -0.038 : 0.055) * scale * smooth(0.1, 0.35, t) * (1 - smooth(0.74, 1, t));
     const edge = scale * 0.025;

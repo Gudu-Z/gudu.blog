@@ -177,13 +177,21 @@ await test('the standalone lens never takes the chapter switch away from the liv
   assert.deepEqual(site.writes, []);
 });
 
-await test('the lens mixes the existing translucent chapter glass at constant opacity', async () => {
+await test('full-field optics cover the page without intercepting input and restore the original chapter glass', async () => {
   const glass = css => css.match(/--chapter-panel:\s*([^;]+);/)[1];
   const endpoints = glass(await read('css/chapters.css')).match(/rgb\([^)]+\)/g);
-  const animated = glass(await read('css/theme-lens.css'));
+  const css = await read('css/theme-lens.css');
+  const fallback = /var\(--lens-alpha,\s*0?\.88\)/g;
+  const animated = glass(css);
   assert.match(animated, /color-mix\(in srgb/);
-  assert.deepEqual(new Set(animated.match(/rgb\([^)]+\)/g)), new Set(endpoints));
+  assert.match(animated, fallback);
+  assert.deepEqual(new Set(animated.replace(fallback, '88%').match(/rgb\([^)]+\)/g)), new Set(endpoints));
   for (const color of endpoints) assert.match(color, /\/ 88%\)/);
+  const field = css.match(/\.field-optics\s*\{([^}]+)\}/)[1];
+  assert.match(field, /position:\s*fixed/);
+  assert.match(field, /inset:\s*0/);
+  assert.match(field, /pointer-events:\s*none/);
+  assert.match(field, /backdrop-filter:\s*var\(--optics\)/);
 });
 
 await test('only the sky refracts, from its own centre, and the page changes palette as one', async () => {

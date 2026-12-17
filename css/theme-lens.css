@@ -20,12 +20,18 @@
 .hero-stage[data-transition] .title-period { --red: var(--cursor-ink); }
 .hero-stage[data-transition] .clock-dot { --red: var(--clock-ink); }
 
-/* Mix the glass colour, never the opacity of the panel or its contents.
+/* Only the glass changes transmission. Its contents stay in place.
    The folded catalog paints this same material on each facet. */
 html.has-chapters .home-page .chapter-section .chapter-panel[data-lens-tone] {
   --chapter-panel: color-mix(in srgb,
-    light-dark(rgb(12 14 17 / 88%), rgb(12 14 17 / 88%)),
-    light-dark(rgb(234 235 237 / 88%), rgb(234 235 237 / 88%)) var(--lens-day));
+    light-dark(rgb(12 14 17 / var(--lens-alpha, .88)), rgb(12 14 17 / var(--lens-alpha, .88))),
+    light-dark(rgb(234 235 237 / var(--lens-alpha, .88)), rgb(234 235 237 / var(--lens-alpha, .88))) var(--lens-day));
+  --lens-polarity: light-dark(#000, #fff);
+  --paper: color-mix(in srgb, light-dark(#0e1012, #e6e9ec), var(--lens-polarity) var(--lens-contrast));
+  --chapter-text: var(--paper);
+  --chapter-muted: color-mix(in srgb, light-dark(#3e444b, #9da5ad), var(--lens-polarity) var(--lens-contrast));
+  --muted: color-mix(in srgb, light-dark(#4f4f52, #96969a), var(--lens-polarity) var(--lens-contrast));
+  color: var(--paper);
   transition-property: box-shadow;
 }
 .home-page [data-lens-tone] {
@@ -39,8 +45,11 @@ html.has-chapters .home-page .chapter-section .chapter-panel[data-lens-tone] {
 .home-page [data-lens-tone="light"] { color-scheme: light; }
 .home-page [data-lens-tone="dark"] { color-scheme: dark; }
 :where(.home-page [data-lens-tone]) { color: var(--paper); }
-.home-page [data-lens-tone] .category-description {
-  color: color-mix(in srgb, light-dark(#a9b3bb, #a9b3bb), light-dark(#313a40, #313a40) var(--lens-ink));
+.home-page .chapter-panel[data-lens-tone] .category-description {
+  color: color-mix(in srgb, light-dark(#313a40, #a9b3bb), var(--lens-polarity) var(--lens-contrast));
+}
+.home-page .chapter-panel[data-lens-tone] :is(.category-name, .category-description, .category-count, .category-index, .category-scene) {
+  transition-property: transform, opacity;
 }
 .home-page [data-lens-tone] .category-scene {
   color: color-mix(in srgb,
@@ -73,3 +82,43 @@ html.has-vertical-chapters .home-page .site-header[data-lens-tone]::before {
 :root .home-page [data-lens-tone="dark"] .brand-logo.brand-logo-day { display: none; }
 :root .home-page [data-lens-tone="light"] .brand-logo.brand-logo-day,
 :root .home-page [data-lens-tone="dark"] .brand-logo:not(.brand-logo-day) { display: block; }
+
+/* Expose the composed viewport without moving the fixed header, the glass
+   or the live sky. The cursor and the loading screen remain independent. */
+.field-optics {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  pointer-events: none;
+  user-select: none;
+  -webkit-backdrop-filter: var(--optics);
+  backdrop-filter: var(--optics);
+}
+.field-optics[hidden] { display: none; }
+.field-optics.field-recovering {
+  --focus: radial-gradient(ellipse farthest-corner at 50% 47%,
+    light-dark(rgb(0 0 0 / var(--core)), rgb(0 0 0 / var(--core))) 6%, light-dark(rgb(0 0 0 / var(--mid)), rgb(0 0 0 / var(--mid))) 49%, light-dark(#000, #000) 94%);
+  -webkit-mask-image: var(--focus);
+  mask-image: var(--focus);
+}
+.field-optics.field-day {
+  background:
+    radial-gradient(ellipse 73vmax 46vmax at var(--source-x) var(--source-y),
+      light-dark(rgb(255 255 252 / calc(.74 * var(--bloom))), rgb(255 255 252 / calc(.74 * var(--bloom)))) 0%,
+      light-dark(rgb(255 249 225 / calc(.39 * var(--bloom))), rgb(255 249 225 / calc(.39 * var(--bloom)))) 41%,
+      light-dark(rgb(255 229 191 / calc(.14 * var(--bloom))), rgb(255 229 191 / calc(.14 * var(--bloom)))) 77%, transparent 105%),
+    radial-gradient(ellipse farthest-corner at 50% 48%,
+      transparent 35%, light-dark(rgb(255 235 203 / calc(.11 * var(--edge))), rgb(255 235 203 / calc(.11 * var(--edge)))) 72%,
+      light-dark(rgb(210 194 171 / calc(.31 * var(--edge))), rgb(210 194 171 / calc(.31 * var(--edge)))) 100%);
+}
+.field-optics.field-night {
+  background:
+    radial-gradient(ellipse 34vmax 19vmax at var(--source-x) var(--source-y),
+      light-dark(rgb(100 78 78 / calc(.075 * var(--bloom))), rgb(100 78 78 / calc(.075 * var(--bloom)))), light-dark(rgb(44 53 83 / calc(.085 * var(--bloom))), rgb(44 53 83 / calc(.085 * var(--bloom)))) 53%, transparent 100%),
+    radial-gradient(ellipse farthest-corner at 50% 47%,
+      light-dark(rgb(1 6 19 / calc(.09 * var(--bloom))), rgb(1 6 19 / calc(.09 * var(--bloom)))), light-dark(rgb(1 5 20 / calc(.29 * var(--edge))), rgb(1 5 20 / calc(.29 * var(--edge)))) 54%,
+      light-dark(rgb(0 1 6 / calc(.82 * var(--edge))), rgb(0 1 6 / calc(.82 * var(--edge)))) 96%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .field-optics { display: none; }
+}

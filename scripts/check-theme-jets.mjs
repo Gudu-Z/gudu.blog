@@ -342,7 +342,7 @@ const lensScripts = (await Promise.all(['site-theme', 'theme-lens'].map(name =>
 
 function loadLens({ reduced = false, live = true, style = 'minimal', chapter = false, y = 400 } = {}) {
   let now = 0;
-  const writes = [], styles = new Map();
+  const writes = [], styles = new Map(), layers = new Set(), rootClasses = new Set();
   const sphere = { hidden: chapter, setAttribute() {} };
   const header = { setAttribute() {} };
   const panel = {
@@ -358,7 +358,23 @@ function loadLens({ reduced = false, live = true, style = 'minimal', chapter = f
     querySelector: selector => selector === '.black-hole-switch' ? sphere : stage,
   };
   const document = Object.assign(new EventTarget(), {
-    documentElement: { dataset: { blackHoleStyle: style }, classList: { add() {}, remove() {}, contains: () => false } },
+    documentElement: {
+      dataset: { blackHoleStyle: style },
+      classList: { add: key => rootClasses.add(key), remove: key => rootClasses.delete(key), contains: key => rootClasses.has(key) },
+    },
+    body: { append: layer => layers.add(layer) },
+    createElement(tag) {
+      assert.equal(tag, 'div');
+      const values = new Map(), classes = new Set();
+      return {
+        values, classes,
+        style: { setProperty: (key, value) => values.set(key, String(value)), removeProperty: key => values.delete(key) },
+        set className(value) { classes.clear(); for (const key of value.split(/\s+/)) classes.add(key); },
+        classList: { toggle: (key, on) => on ? classes.add(key) : classes.delete(key) },
+        setAttribute(key, value) { this[key] = value; },
+        remove() { layers.delete(this); },
+      };
+    },
     querySelectorAll: selector => selector === '[data-theme-toggle]' ? [sphere, header] : [panel],
     querySelector: selector => selector === '#hero-stage' ? stage : selector === '#black-hole-canvas' ? canvas
       : selector === '.header-theme[data-theme-toggle]' ? header : null,
@@ -378,24 +394,29 @@ function loadLens({ reduced = false, live = true, style = 'minimal', chapter = f
   });
   const lens = window.ThemeLens;
   return {
-    lens, writes, stage, panel, styles,
+    lens, writes, stage, panel, styles, layers,
+    get field() { return layers.values().next().value; },
     betweenFrames(ms) { now += ms; lens.paintPanels(); },
     chapter(progress) { window.dispatchEvent(new CustomEvent('site:chapter', { detail: { progress } })); },
     click() { document.dispatchEvent(new Event('click')); },
-    frame() { now += 32; lens.step(); },
-    finish() { for (let i = 0; i < 40 && lens.target; i++) this.frame(); },
+    frame(ms = 32) { now += ms; lens.step(); },
+    finish() { for (let i = 0; i < 70 && lens.target; i++) this.frame(); },
     resize() { window.dispatchEvent(new Event('resize')); },
+    reduce() { motion.matches = true; motion.dispatchEvent(new Event('change')); },
     assertSettled(theme) {
       assert.equal(window.SiteTheme.current, theme);
       assert.equal(lens.target, undefined);
       assert.equal(lens.current, undefined);
       assert.equal(stage.dataset.transition, undefined);
+      assert.equal(panel.dataset.lensTone, undefined);
+      assert.equal(rootClasses.has('is-chapter-lens'), false);
+      assert.equal(layers.size, 0);
       assert.equal(styles.size, 0);
     },
   };
 }
 
-await test('the header uses the projected hole, keeping each foreground panel intact', () => {
+await test('the field follows the projected hole and leaves panel pigment alone until the sky settles', () => {
   for (const y of [400, 1280]) {
     const site = loadLens({ chapter: true, y });
     site.click();
@@ -405,21 +426,41 @@ await test('the header uses the projected hole, keeping each foreground panel in
     assert.equal(front.x, 500);
     assert.equal(front.y, y);
     assert.equal(front.radius, Math.max(0, y - 800));
+    assert.equal(site.layers.size, 1);
+    assert.ok(site.field.classes.has('field-optics'));
+    assert.equal(site.field['aria-hidden'], 'true');
+    assert.equal(site.field.values.get('--source-x'), '500px');
+    assert.equal(site.field.values.get('--source-y'), y + 'px');
     assert.equal(site.panel.dataset.lensTone, 'dark');
     const daylight = () => parseFloat(site.styles.get('--lens-day'));
     const ink = () => parseFloat(site.styles.get('--lens-ink'));
-    const steps = [daylight()];
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 23; i++) {
       site.frame();
-      steps.push(daylight());
-      assert.ok(daylight() >= steps[i] && daylight() - steps[i] < 15);
-      assert.ok(ink() >= 0 && ink() <= 100);
+      assert.equal(daylight(), 0);
+      assert.equal(ink(), 0);
+      if (i < 22) assert.ok(front.progress < 1);
     }
-    assert.ok(new Set(steps).size >= 8);
+    assert.equal(front.progress, 1);
+    assert.equal(front.day, 1);
+    assert.ok(front.pull === 0);
+    assert.match(site.field.values.get('--optics'), /blur\(.+brightness\(/);
+    assert.ok(front.starLoss > 0 && front.afterimage > 0);
+    const { radius } = front;
+    const steps = [];
+    for (let i = 0; i < 8; i++) {
+      site.frame(16);
+      assert.equal(front.radius, radius);
+      assert.equal(front.progress, 1);
+      steps.push(daylight());
+      assert.ok([0, 100].includes(ink()));
+    }
+    assert.ok(steps[0] > 0 && steps[0] < 100);
+    assert.deepEqual(steps, [...steps].sort((a, b) => a - b));
+    assert.equal(steps.at(-1), 100);
     assert.equal(site.panel.dataset.lensTone, 'light');
     site.click();
     for (let i = 1; i < steps.length; i++) {
-      site.frame();
+      site.frame(16);
       assert.equal(daylight(), steps.at(-1 - i));
     }
     site.finish();
@@ -433,11 +474,16 @@ await test('the header uses the projected hole, keeping each foreground panel in
   }
 });
 
-await test('glass can change colour between GPU frames without advancing the lens', () => {
+await test('a delayed GPU frame cannot start the panel transition early', () => {
   const site = loadLens({ chapter: true });
   site.click();
-  for (let i = 0; i < 11; i++) site.frame();
+  for (let i = 0; i < 23; i++) site.frame();
+  site.betweenFrames(64);
+  assert.ok(site.lens.current.progress < 1);
+  assert.equal(parseFloat(site.styles.get('--lens-day')), 0);
+  site.frame();
   const { radius, progress } = site.lens.current;
+  assert.equal(progress, 1);
   const day = () => parseFloat(site.styles.get('--lens-day'));
   let previous = day();
   for (let i = 0; i < 4; i++) {
@@ -449,10 +495,49 @@ await test('glass can change colour between GPU frames without advancing the len
   }
   site.click();
   site.betweenFrames(1);
-  assert.ok(day() <= previous && previous - day() < 1);
+  assert.ok(day() <= previous && previous - day() < 2);
   site.finish();
   site.assertSettled('dark');
   assert.deepEqual(site.writes, []);
+});
+
+await test('full-field recovery outlasts the glass transition, then saves just the final preference', () => {
+  const site = loadLens({ chapter: true });
+  for (const [i, target] of ['light', 'dark'].entries()) {
+    site.click();
+    for (let frame = 0; frame < 24; frame++) site.frame();
+    const front = site.lens.current;
+    const alpha = () => parseFloat(site.styles.get('--lens-alpha'));
+    assert.equal(front.progress, 1);
+    assert.equal(front.day, Number(!i));
+    assert.equal(alpha(), 0.88);
+    for (let frame = 0; frame < 4; frame++) site.frame();
+    const peak = alpha(), loss = front.starLoss;
+    assert.equal(site.panel.dataset.lensTone, target);
+    if (i) assert.ok(peak > 0.5 && peak < 0.65);
+    else assert.equal(peak, 0.88);
+    for (let frame = 0; frame < 7; frame++) site.frame();
+    assert.ok(site.field.classes.has('field-recovering'));
+    assert.ok(front.starLoss < loss && front.starLoss > 0);
+    if (i) assert.ok(alpha() > peak && alpha() < 0.88);
+    assert.equal(site.writes.length, i);
+    site.finish();
+    site.assertSettled(target);
+    assert.deepEqual(site.writes[i], ['gudu-theme', target]);
+  }
+  assert.equal(site.writes.length, 2);
+});
+
+await test('reducing motion or resizing during recovery removes the field and restores clean styles', () => {
+  for (const interrupt of ['reduce', 'resize']) {
+    const site = loadLens({ chapter: true });
+    site.click();
+    for (let i = 0; i < 28; i++) site.frame();
+    assert.equal(site.layers.size, 1);
+    site[interrupt]();
+    site.assertSettled('light');
+    assert.deepEqual(site.writes, [['gudu-theme', 'light']]);
+  }
 });
 
 await test('the default hero lens saves only completed switches, in both directions', () => {
@@ -462,6 +547,7 @@ await test('the default hero lens saves only completed switches, in both directi
     site.frame();
     assert.equal(site.lens.target, target);
     assert.equal(site.stage.dataset.transition, 'lens');
+    assert.equal(site.layers.size, 0);
     assert.equal(site.lens.current.opening, target === 'light');
     assert.equal(site.writes.length, i);
     site.finish();
@@ -485,11 +571,13 @@ await test('a second click retraces the lens without writing a transient theme',
 });
 
 await test('reduced motion, static scenes, ink and resize settle the requested theme', () => {
-  for (const settings of [{ reduced: true }, { live: false }, { style: 'ink' }, {}]) {
-    const site = loadLens(settings);
-    site.click();
-    if (!Object.keys(settings).length) { site.frame(); site.resize(); }
-    site.assertSettled('light');
-    assert.deepEqual(site.writes, [['gudu-theme', 'light']]);
+  for (const chapter of [true, false]) {
+    for (const settings of [{ reduced: true }, { live: false }, { style: 'ink' }, {}]) {
+      const site = loadLens({ chapter, ...settings });
+      site.click();
+      if (!Object.keys(settings).length) { site.frame(); site.resize(); }
+      site.assertSettled('light');
+      assert.deepEqual(site.writes, [['gudu-theme', 'light']]);
+    }
   }
 });
