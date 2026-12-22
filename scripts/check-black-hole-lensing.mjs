@@ -5,8 +5,8 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../js/black-hole.js', import.meta.url), 'utf8');
 
-function shaderFunction(name) {
-  const start = source.search(new RegExp(`\\b(?:float|vec3|RayHit) ${name}\\(`));
+function shaderFunction(name, preview = false) {
+  const start = source.search(new RegExp(`\\b(?:float|vec3|RayHit|void) ${name}\\(`));
   assert(start >= 0, `Missing shader function ${name}`);
   let end = source.indexOf('{', start), depth = 1;
   while (depth && ++end < source.length) {
@@ -14,7 +14,7 @@ function shaderFunction(name) {
     if (source[end] === '}') depth -= 1;
   }
   assert.equal(depth, 0, `Unclosed shader function ${name}`);
-  return source.slice(start, end + 1).replace(/\/\/[^\n]*/g, '');
+  return source.slice(start, end + 1).replace(/#ifdef THEME_PREVIEW([\s\S]*?)#endif/g, preview ? '$1' : '').replace(/\/\/[^\n]*/g, '');
 }
 
 // Execute the actual GLSL ray integrator on the CPU. This deliberately small
@@ -22,7 +22,7 @@ function shaderFunction(name) {
 // the acceleration, step sizes, branch thresholds or sky-mapping equations.
 // It does not test float32/GPU precision, texture filtering or shader linking.
 function expression(input) {
-  const tokens = input.match(/\d*\.\d+(?:e[-+]?\d+)?|\d+(?:e[-+]?\d+)?|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*|[()+,*/-]/gi) || [];
+  const tokens = input.match(/\d*\.\d+(?:e[-+]?\d+)?|\d+(?:e[-+]?\d+)?|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*|[()+,*/<>?:-]/gi) || [];
   assert.equal(tokens.join(''), input.replace(/\s/g, ''), `Unsupported GLSL expression: ${input}`);
   let index = 0;
   function value() {
@@ -50,11 +50,18 @@ function expression(input) {
   }
   function binary(minimum) {
     let result = value();
-    const precedence = { '+': 1, '-': 1, '*': 2, '/': 2 };
+    const precedence = { '<': 1, '>': 1, '+': 2, '-': 2, '*': 3, '/': 3 };
     const operation = { '+': 'add', '-': 'sub', '*': 'mul', '/': 'div' };
     while ((precedence[tokens[index]] || 0) > minimum) {
       const operator = tokens[index++];
-      result = `${operation[operator]}(${result},${binary(precedence[operator])})`;
+      const rhs = binary(precedence[operator]);
+      result = operation[operator] ? `${operation[operator]}(${result},${rhs})` : `(${result}${operator}${rhs})`;
+    }
+    if (minimum === 0 && tokens[index] === '?') {
+      index++;
+      const yes = binary(0);
+      assert.equal(tokens[index++], ':');
+      result = `(${result} ? ${yes} : ${binary(0)})`;
     }
     return result;
   }
@@ -77,24 +84,25 @@ function declarations(input) {
 
 function javaScript(glsl) {
   return glsl
-    .replace(/^(?:float|vec3|RayHit) (\w+)\(([^)]*)\)/, (_, name, args) =>
-      `function ${name}(${args.replace(/\b(?:float|vec3|RayHit)\s+/g, '')})`)
+    .replace(/^(?:float|vec3|RayHit|void) (\w+)\(([^)]*)\)/, (_, name, args) =>
+      `function ${name}(${args.replace(/\b(?:float|vec3|inout|RayHit)\s+/g, '')})`)
     .replace(/\bRayHit (\w+);/g, 'let $1 = {};')
-    .replace(/\b(?:float|vec3|int)\s+([^;]+);/g, (_, list) => `let ${declarations(list)};`)
-    .replace(/(^|\n)(\s*)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*=\s*([^;]+);/g,
-      (_, prefix, indent, name, rhs) => `${prefix}${indent}${name} = ${expression(rhs)};`)
+    .replace(/\bbool\s+/g, 'let ')
+    .replace(/\b(?:const\s+)?(?:float|vec3|int)\s+([^;]+);/g, (_, list) => `let ${declarations(list)};`)
+    .replace(/(^|\n)(\s*)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(\+?=)\s*([^;]+);/g,
+      (_, prefix, indent, name, op, rhs) => `${prefix}${indent}${name} = ${expression(op === '+=' ? name + ' + ' + rhs : rhs)};`)
     .replace(/\breturn ([^;]+);/g, (_, rhs) => `return ${expression(rhs)};`);
 }
 
 function vector(...values) {
-  const result = Object.fromEntries(values.map((value, i) => ['xyz'[i], value]));
+  const result = Object.fromEntries(values.map((value, i) => ['xyzw'[i], value]));
   Object.defineProperties(result, {
     xy: { get: () => vector(result.x, result.y), set: v => { result.x = v.x; result.y = v.y; } },
     xz: { get: () => vector(result.x, result.z) },
   });
   return result;
 }
-const components = value => ['x', 'y', 'z'].filter(key => key in value);
+const components = value => ['x', 'y', 'z', 'w'].filter(key => key in value);
 function arithmetic(a, b, operation) {
   if (typeof a === 'number' && typeof b === 'number') return operation(a, b);
   return vector(...components(typeof a === 'number' ? b : a)
@@ -113,6 +121,8 @@ const clamp = (x, low, high) => Math.max(low, Math.min(high, x));
 const context = vm.createContext({
   add, sub, mul, div, dot, length, normalize, clamp,
   vec3: (x, y = x, z = x) => vector(x, y, z),
+  vec4: (x, y = x, z = x, w = x) => typeof x === 'object' ? vector(x.x, x.y, x.z, y) : vector(x, y, z, w),
+  sign: Math.sign,
   mat2: (...matrix) => ({ matrix }),
   cross: (a, b) => vector(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x),
   mix: (a, b, t) => add(mul(a, 1 - t), mul(b, t)),
@@ -135,6 +145,202 @@ function ray(impact, ink = 0) {
   return { direction, hit, mapped: context.orientSky(structuredClone(hit), origin, direction, right, up, forward, 0) };
 }
 const angle = value => Math.atan2(value.x, -value.z);
+
+// Execute the preview branch in isolation, so the main trace and its
+// acceleration benchmark keep the normal site's shader configuration.
+function jetScene(bending, angle) {
+  const jets = vm.createContext({
+    ...context, exp: Math.exp, u_ink: 0, u_chapter: 0, u_switch: vector(4, angle ? 0.59 : 0.34, 1, 0),
+    jetCore: Number(source.match(/const float jetCore = ([\d.]+);/)?.[1]),
+    jetShadow: Number(source.match(/const float jetShadow = ([\d.]+);/)?.[1]),
+    u_jet: vector(Number(bending), 16, 0.62, angle),
+    u_wave: vector(Math.sin(angle), Math.cos(angle), 0),
+  });
+  vm.runInContext(['straightOffset', 'jetLag', 'jetWall', 'jetChord', 'straightJet', 'jetFoot', 'traceLayers']
+    .map(name => javaScript(shaderFunction(name, true))).join('\n'), jets);
+  return jets;
+}
+
+// Positive impact looks toward the projection of +Y. Work in the
+// camera basis before screen roll, which rotates both objects together.
+function poleRay(jets, degrees, impact, skip = 0, offset = 0) {
+  const tilt = degrees * Math.PI / 180, yaw = 0.08;
+  const eye = mul(vector(Math.sin(yaw) * Math.sin(tilt), Math.cos(tilt), Math.cos(yaw) * Math.sin(tilt)), radius);
+  const aim = normalize(mul(eye, -1));
+  const vertical = jets.cross(normalize(jets.cross(aim, up)), aim);
+  const dy = impact / radius, dx = offset / radius;
+  const side = normalize(jets.cross(aim, up));
+  const ray = add(mul(aim, Math.sqrt(1 - dy * dy - dx * dx)), add(mul(vertical, dy), mul(side, dx)));
+  return jets.traceLayers(eye, ray, skip, 1);
+}
+
+test('the cylinder and both cone lobes are centred on the disk normal in 3D', () => {
+  for (const bending of [false, true]) for (const angle of [0, 0.45]) {
+    const jets = jetScene(bending, angle);
+    for (const y of [-4, 4]) {
+      const edge = Math.max(jets.u_jet.z, Math.abs(y) * Math.tan(angle));
+      // A circular section parallel to the disk must have the same radius
+      // in both disk directions, including the one pointing into the scene.
+      for (const offset of [right, forward]) for (const sign of [-1, 1]) {
+        const point = add(mul(up, y), mul(offset, sign * edge));
+        assert(Math.abs(jets.jetWall(point)) < 1e-10);
+      }
+      assert(jets.jetWall(mul(up, y)) > 0);
+    }
+  }
+});
+
+test('straight rays follow both projected tangents, including while the nozzle is opening', () => {
+  // In camera space a tangent plane contains the eye and a generator.
+  // Its two opposite sides project to lines, even with the disk tilted.
+  for (const angle of [0, 0.12, 0.32, 0.55, 0.88]) {
+    const j = jetScene(false, angle);
+    j.u_jet.y = 24; // keep the tangent points inside the finite leading cap
+    const intercept = Math.max(0, j.u_jet.z * Math.cos(angle) - j.jetShadow * Math.sin(angle));
+    for (const tilt of [72, 81, 90, 99, 108]) for (const pole of [-1, 1]) {
+      const i = tilt * Math.PI / 180;
+      const eye = vector(0, radius * Math.cos(i), radius * Math.sin(i));
+      const aim = normalize(mul(eye, -1)), vertical = j.cross(right, aim);
+      const ny = pole * Math.sin(angle);
+      const nz = (-intercept / radius - ny * Math.cos(i)) / Math.sin(i);
+      const nx = Math.sqrt(1 - ny * ny - nz * nz);
+      for (const y of [3.5, 5, 7]) for (const side of [-1, 1]) {
+        const plane = vector(-side * nx, ny, nz);
+        const centre = add(mul(aim, radius), mul(vertical, pole * y));
+        const x = -dot(plane, centre) / plane.x;
+        const depth = offset => {
+          const hit = { material: -1 };
+          const ray = normalize(add(centre, mul(right, x + side * offset)));
+          j.straightJet(eye, ray, pole, hit);
+          return hit.jetDepth;
+        };
+        assert.ok(Math.abs(depth(0)) < 1e-8, 'the apparent wall stays on the tangent plane');
+        assert.ok(depth(-0.02) > 0 && depth(0.02) < 0);
+      }
+    }
+  }
+});
+
+test('the opening travels outwards along both poles, keeping each cross section circular', () => {
+  const jets = jetScene(true, 0.52);
+  jets.u_wave.z = Math.tan(0.16);
+  for (const sign of [-1, 1]) for (const axis of [right, forward]) {
+    const sample = h => jets.jetWall(add(mul(up, sign * h), mul(axis, h * Math.tan(0.42))));
+    assert(sample(4) > 0, 'the inner stream has already opened');
+    assert(sample(11) < 0, 'the outer stream has yet to open');
+  }
+});
+
+test('the jet head arrives on axis before reaching the sheath', () => {
+  const jets = jetScene(true, 0);
+  jets.u_switch.y = 0.27;
+  jets.u_jet.y = 4;
+  for (const pole of [-1, 1]) {
+    const sample = x => {
+      const hit = { jetDepth: -1e6, jetPoint: vector(0, 0, 0, 1e6), jetVolume: vector(0, 0, 0, 0) };
+      jets.jetChord(vector(x, 3.8 * pole, 0.1), vector(0, 0, -0.2), 1, pole, hit);
+      return hit.jetDepth;
+    };
+    assert(sample(0) > 0);
+    assert(sample(0.48) < 0);
+    jets.u_jet.y = 5;
+    assert(sample(0.48) > 0);
+    jets.u_jet.y = 4;
+  }
+});
+
+test('thin gas at the base fades in from the spine and swaps poles with the camera', () => {
+  const jets = jetScene(true, 0);
+  const gas = (pole, r, depth) => ({
+    material: 0, jetPoint: vector(r, 2 * pole, 0, r * r), jetVolume: vector(0, 0, 0, depth), jetDepth: 0.62 - r,
+  });
+  const near = gas(1, 0, 0.07);
+  const far = gas(-1, 0, 0.07);
+  const foot = (hit, elevation) => jets.jetFoot(hit, elevation, jets.jetShadow, hit.jetPoint.x);
+  assert.equal(foot(gas(1, 0, 0), 0.15), 0);
+  assert.equal(foot(gas(1, 0.62, 1), 0.15), 0);
+  assert.equal(foot(near, 0), foot(far, 0));
+  assert.equal(foot(near, 0.15), foot(far, -0.15));
+  assert(foot(near, 0.15) > foot(far, 0.15));
+  assert(foot(near, 0.15) > foot(gas(1, 0.4, 0.07), 0.15));
+  jets.u_switch.y = 1;
+  jets.u_jet.w = Math.PI / 2;
+  assert.equal(foot(gas(1, 0.62, 0), 0.15), 1, 'the final sweep leaves no unlit seam');
+});
+
+test('both nozzles fade at the visible limb without a flat cut or a second ring', () => {
+  for (const bending of [false, true]) {
+    const j = jetScene(bending, 0);
+    for (const [tilt, sign] of [[81, 1], [99, -1]]) {
+      const emission = (b, offset = 0) => {
+        const hit = poleRay(j, tilt, sign * Math.sqrt(b * b - offset * offset), 0, offset);
+        return hit.jetDepth > 0 ? j.jetFoot(hit, Math.cos(tilt * Math.PI / 180), b, offset) : 0;
+      };
+      assert.equal(emission(2.15), 0, 'the old cutoff inside the shadow is hidden');
+      assert(emission(2.54) > emission(2.54, 0.52), 'the spine emerges before the shoulders');
+      let last = 0, soft = 0;
+      for (let n = 0; n <= 60; n++) {
+        const current = emission(2.2 + n * 0.01);
+        assert.ok(current >= last - 0.001, 'no dark ring across the stream');
+        if (current > 0.1 && current < 0.9) soft++;
+        last = current;
+      }
+      assert(soft >= 10 && last > 0.99);
+    }
+  }
+});
+
+test('near and far jets swap at the equator, with the rear foot behind the disk', () => {
+  for (const angle of [0, 0.45]) for (const bending of [false, true]) {
+    const jets = jetScene(bending, angle);
+    for (const [tilt, sign] of [[81, 1], [99, -1]]) {
+      const near = poleRay(jets, tilt, sign * (bending ? 2.15 : 2.56));
+      const far = poleRay(jets, tilt, -sign * 2.15);
+      assert.equal(near.material, 0, 'the near ray ends in the shadow');
+      assert(near.jetDepth > 0 && near.jetPoint.y * sign > 0, 'it encounters the near plume before capture');
+      assert(poleRay(jets, tilt, 0).jetDepth < 0, 'the opaque core hides the apex');
+      assert.equal(far.material, 1);
+      assert(Math.abs(far.point.y) < 1e-10 && far.alpha === 1, 'the rear ray first hits the opaque disk in XZ');
+      assert(far.jetDepth < 0 && far.jetVolume.w === 0, 'no jet or glow collected through the disk');
+      const rim = poleRay(jets, tilt, -sign * 2.4);
+      assert(rim.alpha > 0 && rim.alpha < 1 && rim.jetDepth < 0);
+      const behind = poleRay(jets, tilt, -sign * 2.4, 1);
+      if (bending) assert(behind.jetDepth > 0, 'the translucent rim reveals the lensed far jet');
+      else {
+        assert(behind.jetDepth < 0, 'the visible shadow still blocks the straight jet behind the rim');
+        assert(poleRay(jets, tilt, -sign * 2.7).jetDepth > 0, 'the straight far jet clears the shadow');
+      }
+    }
+    const impact = bending ? 2.4 : 2.7;
+    const top = poleRay(jets, 90, impact), bottom = poleRay(jets, 90, -impact);
+    assert(top.jetDepth > 0 && Math.abs(top.jetDepth - bottom.jetDepth) < 1e-9);
+    assert(Math.abs(top.jetVolume.w - bottom.jetVolume.w) < 1e-9, 'the edge-on view is symmetric');
+  }
+  const bent = poleRay(jetScene(true, 0), 81, 3.5), straight = poleRay(jetScene(false, 0), 81, 3.5);
+  assert(bent.jetPoint.y < straight.jetPoint.y - 0.1, 'lensing magnifies the plume');
+  assert.deepEqual(bent.point, straight.point, 'both views keep the same disk intersection');
+});
+
+test('charge, launch and occlusion use the same two 3D outlets', () => {
+  for (const bent of [false, true]) {
+    const jets = jetScene(bent, 0);
+    jets.u_switch.y = 0.21;
+    jets.u_jet.y = 0.3;
+    for (const [tilt, sign] of [[81, 1], [99, -1]]) {
+      const impact = sign * (bent ? 2.29 : jets.jetShadow);
+      const near = poleRay(jets, tilt, impact);
+      const far = poleRay(jets, tilt, -impact);
+      assert(near.nozzleDistance2 < 0.01 && near.jetDepth < 0, 'charge sits inside the shadow before launch');
+      assert(far.nozzleDistance2 > 1, 'the opaque foreground blocks the opposite outlet');
+    }
+    jets.u_switch.y = 0.36;
+    jets.u_jet.y = 16;
+    for (const [tilt, sign] of [[81, 1], [99, -1]]) {
+      const impact = sign * (bent ? 2.29 : jets.jetShadow);
+      assert(poleRay(jets, tilt, impact).jetDepth > 0, 'the column emerges through the charged region');
+    }
+  }
+});
 
 test('reusing Verlet acceleration preserves every hit while removing repeated force evaluations', () => {
   // Derive a reference from the real shader that restores the previous

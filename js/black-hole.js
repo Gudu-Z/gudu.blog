@@ -31,10 +31,14 @@
     uniform float u_pitch;
     uniform float u_day;
     #ifdef THEME_LENS
-      uniform vec4 u_switch; // active, elapsed fraction, towards day, daylight
+      uniform vec4 u_switch; // variant, elapsed fraction, towards day, daylight
       uniform float u_afterimage;
       uniform vec4 u_wave;   // radius, falloff, deflection and pixel size in screen units
       float localDay;
+      #ifdef THEME_PREVIEW
+        uniform vec4 u_jet; // bent ray, reach (Rs), nozzle radius (Rs), physical half-angle
+        uniform sampler2D u_catalogue;
+      #endif
       #define u_day localDay
     #endif
     #ifdef BEAM
@@ -330,6 +334,14 @@
     }
     struct RayHit {
       vec3 point;
+      #ifdef THEME_PREVIEW
+        vec4 jetPoint; // position and squared distance to the tapered jet
+        vec4 echoPoint; // opposing pole, seen along a bent ray through the inner gap
+        vec4 jetVolume; // weighted position and optical depth in the expanding sheath
+        float jetDepth; // largest signed clearance along the visible ray, in Rs
+        bool jetVisible; // false once this ray has entered the opaque core
+        float nozzleDistance2;
+      #endif
       vec3 ray;
       float alpha;
       float material;
@@ -368,13 +380,166 @@
       }
       return hit;
     }
-    RayHit traceLayers(vec3 origin, vec3 direction, float skipLayers) {
+    #ifdef THEME_PREVIEW
+      // Both jets have their apex at the origin. The disk lies in XZ.
+      // u_wave.xy = sin and cos at the base, z = tangent of the lag
+      // between the base and the outer lobe. Use world height at both poles.
+      // The projected photon ring (impact parameter 2.588) is not the
+      // physical surface of the emitter. Stop at a smaller, opaque core.
+      const float jetCore = 1.88;
+      // In the unbent view there is no lens to magnify the emitter. Use
+      // the apparent capture radius for the occluder and both outlets.
+      const float jetShadow = 2.588;
+      float straightOffset() {
+        // A single generator from cylinder to cone. Taking the union of
+        // a cylinder and a cone would leave a kink above each pole.
+        return max(0.0, u_jet.z * u_wave.y - jetShadow * u_wave.x);
+      }
+      float jetLag(float height) {
+        float t = clamp((height - jetCore) / 9.0, 0.0, 1.0);
+        return u_wave.z * t * (2.0 - t);
+      }
+      float jetWall(vec3 q) {
+        float h = abs(q.y);
+        float rho = length(q.xz);
+        if (u_jet.x < 0.5) return h * u_wave.x - rho * u_wave.y + straightOffset();
+        float k = jetLag(h);
+        float cone = h * (u_wave.x - k * u_wave.y) - rho * (u_wave.y + k * u_wave.x);
+        return max(u_jet.z - rho, cone / sqrt(1.0 + k * k));
+      }
+
+      // A Verlet step can enter and leave a narrow jet between samples.
+      // Clip the chord against the expanding sphere and test the extrema
+      // of y² - cos²(angle) |q|² and of the cylindrical spine separately.
+      void jetChord(vec3 p, vec3 d, float end, float pole, inout RayHit hit) {
+        float span = dot(d, d);
+        float along = dot(p, d);
+        float r2Start = dot(p, p);
+        float core = along * along - span * (r2Start - jetCore * jetCore);
+        if (along < 0.0 && core > 0.0) {
+          float entry = (-along - sqrt(core)) / span;
+          if (entry < end) {
+            end = max(0.0, entry);
+            hit.jetVisible = false;
+          }
+        }
+        // The charge builds at the physical outlets, including when the
+        // column has yet to emerge. An occluded pole cannot light the rim.
+        if (u_switch.y < 0.36 && r2Start < 13.0) {
+          vec3 outlet = p - vec3(0.0, sign(p.y) * (jetCore + 0.04), 0.0);
+          vec3 delta = outlet + d * clamp(-dot(outlet, d) / span, 0.0, end);
+          hit.nozzleDistance2 = min(hit.nozzleDistance2, dot(delta, delta));
+        }
+        if (u_jet.y <= jetCore) return;
+        float nearest = clamp(-along / span, 0.0, end);
+        float cap = u_jet.y - length(p + nearest * d);
+        if (cap < -0.85) return;
+        float disc = along * along + span * (u_jet.y * u_jet.y - r2Start);
+        float root = sqrt(max(0.0, disc));
+        float lo = clamp((-along - root) / span, 0.0, end);
+        float hi = clamp((-along + root) / span, lo, end);
+        // Solve for the local tangent cone, then evaluate the moving wall
+        // at the candidate itself. Light and coverage use the same profile.
+        vec3 mid = p + 0.5 * (lo + hi) * d;
+        float delay = jetLag(abs(mid.y));
+        float c = u_wave.y + delay * u_wave.x;
+        float c2 = c * c / (1.0 + delay * delay);
+        float curvature = c2 * span - d.y * d.y;
+        float slope = p.y * d.y - c2 * along;
+        float t = curvature > 1e-8 ? clamp(slope / curvature, lo, hi)
+          : (2.0 * slope > curvature * (lo + hi) ? hi : lo);
+        vec3 wall = p + t * d;
+        float coreT = clamp(-dot(p.xz, d.xz) / max(1e-8, dot(d.xz, d.xz)), lo, hi);
+        vec3 q = p + coreT * d;
+        float r2 = dot(q.xz, q.xz);
+        float clearance = max(jetWall(wall), u_jet.z - sqrt(r2));
+        // The leading plasma is faster on the axis. Round the nose for
+        // both colour and light, then let the angular wave take over.
+        if (u_switch.y < 0.389) {
+          float head = smoothstep(jetCore, jetCore + 1.4, u_jet.y) * (1.0 - smoothstep(0.34, 0.389, u_switch.y));
+          cap = min(cap, u_jet.y - length(q) - 2.35 * r2 * head);
+        }
+        hit.jetDepth = max(hit.jetDepth, min(cap, clearance));
+        if (cap < 0.0) return;
+        if (pole * q.y < 0.0) {
+          if (r2 < hit.echoPoint.w) hit.echoPoint = vec4(q, r2);
+          return;
+        }
+        if (r2 < hit.jetPoint.w) hit.jetPoint = vec4(q, r2);
+        // Keep a density-weighted 3D location for moving filaments.
+        float r = length(mid);
+        float weight = (hi - lo) * sqrt(span) * smoothstep(-0.18, 0.22, jetWall(mid))
+          * smoothstep(jetCore, jetCore + 0.12, r) / max(r, 1.0);
+        hit.jetVolume += vec4(mid, 1.0) * weight;
+      }
+
+      // B has one rectilinear camera ray per pixel. Work at its point of
+      // closest approach to avoid subtracting two large squared distances.
+      // The disk still occludes the gas at the depth of the visible layer.
+      void straightJet(vec3 eye, vec3 d, float pole, inout RayHit hit) {
+        vec3 p = eye - d * dot(eye, d);
+        float b2 = dot(p, p);
+        float stop = max(3.6, u_jet.y);
+        // Higher-order images near the photon ring lie behind the
+        // outflow, even if their world-space points face the camera.
+        if (hit.material > 0.5 && hit.order < 0.5) stop = min(stop, dot(hit.point, d));
+        if (b2 < jetShadow * jetShadow) stop = min(stop, -sqrt(jetShadow * jetShadow - b2));
+        if (u_switch.y < 0.36) {
+          vec3 outlet = p - vec3(0.0, pole * (jetShadow + 0.04), 0.0);
+          vec3 delta = outlet + min(stop, -dot(outlet, d)) * d;
+          hit.nozzleDistance2 = dot(delta, delta);
+        }
+        if (u_jet.y <= jetShadow) return;
+        float span = sqrt(max(0.0, u_jet.y * u_jet.y - b2));
+        float end = min(stop, span);
+        if (end < -span) return;
+        float cross2 = max(1e-8, dot(d.xz, d.xz));
+        float axisT = -dot(p.xz, d.xz) / cross2;
+        vec3 axis = p + axisT * d;
+        vec3 q = p + clamp(axisT, -span, end) * d;
+        float r2 = dot(q.xz, q.xz);
+        // Maximise ±sin(a)*y - cos(a)*rho on the visible segment. Test
+        // both sheets, including the end points for a wide opening.
+        float k = u_wave.y * u_wave.y - d.y * d.y;
+        float shift = k > 0.000001 ? u_wave.x * d.y * length(axis.xz) / sqrt(cross2 * k)
+          : sign(d.y) * (abs(axisT) + span);
+        vec3 north = p + clamp(axisT + shift, -span, end) * d;
+        vec3 south = p + clamp(axisT - shift, -span, end) * d;
+        float wall = max(jetWall(north), jetWall(south));
+        float cap = u_jet.y - sqrt(b2 + min(0.0, end) * min(0.0, end));
+        if (u_switch.y < 0.389) {
+          float head = smoothstep(jetShadow, jetShadow + 1.4, u_jet.y) * (1.0 - smoothstep(0.34, 0.389, u_switch.y));
+          cap = min(cap, u_jet.y - length(q) - 2.35 * r2 * head);
+        }
+        hit.jetDepth = min(cap, wall);
+        // Clip visibility, never the flow coordinates. Sampling the
+        // clipped endpoint would drag the fibers along the sphere.
+        hit.jetPoint = vec4(axis, dot(axis.xz, axis.xz));
+        float weight = smoothstep(-0.08, 0.24, hit.jetDepth) * smoothstep(0.0, 0.9, span + end);
+        vec3 weighted = q * weight;
+        hit.jetVolume = vec4(weighted, weight);
+      }
+    #endif
+    RayHit traceLayers(vec3 origin, vec3 direction, float skipLayers, float collectFlow) {
       RayHit hit;
       hit.point = vec3(6.0, 0.0, 0.0);
       hit.ray = direction;
       hit.alpha = 0.0;
       hit.material = 0.0;
       hit.order = 0.0;
+      #ifdef THEME_PREVIEW
+        hit.jetPoint = vec4(0.0, 0.0, 0.0, 1.0e6);
+        hit.echoPoint = hit.jetPoint;
+        float directPole = sign(direction.y * dot(origin, origin) - origin.y * dot(origin, direction));
+        hit.jetVolume = vec4(0.0);
+        // Only the two surface rays feed the jet. Silhouette samples and
+        // derivative neighbours need the same trajectory but no volume.
+        hit.jetDepth = -100.0;
+        hit.nozzleDistance2 = 1.0e6;
+        bool outflow = u_switch.x == 4.0 && u_switch.y > 0.08;
+        hit.jetVisible = true;
+        bool collect = collectFlow > 0.5 && (u_switch.x == 2.0 || outflow);
+      #endif
       float crossings = 0.0;
       vec3 p = origin, v = direction;
       vec3 angular = cross(p, v);
@@ -401,6 +566,43 @@
           vec3 nextA = acceleration(next, h2);
           vec3 nextV = v + 0.5 * (a + nextA) * dt;
           float planeFrom = p.y, planeTo = next.y;
+          #ifdef THEME_PREVIEW
+            if (collect && outflow && u_jet.x > 0.5 && hit.jetVisible) {
+              // Only A integrates the gas on the curved ray.
+              vec3 chord = next - p;
+              float end = 1.0;
+              if (planeFrom * planeTo < 0.0 && skipLayers < 0.5) {
+                float fraction = planeFrom / (planeFrom - planeTo);
+                float radius = length(p.xz + fraction * chord.xz);
+                if (radius > 3.0 && radius < 11.0) end = fraction;
+              }
+              float stride = length(chord);
+              float limit = max(3.6, u_jet.y + stride + 0.85);
+              if (dot(p, p) < limit * limit) jetChord(p, chord, end, directPole, hit);
+            } else if (collect && !outflow) {
+              // Original column preview.
+              vec3 chord = next - p;
+              float end = planeFrom * planeTo < 0.0 ? planeFrom / (planeFrom - planeTo) : 1.0;
+              float cross2 = dot(chord.xz, chord.xz);
+              float closest = -dot(p.xz, chord.xz);
+              float along = clamp(closest / max(1e-8, cross2), 0.0, end);
+              vec3 q = p + along * chord;
+              // Round the two bases. Minimize the same distance used by
+              // the glow, including along chords that pass below a pole.
+              const float pole = 1.78;
+              const float taper = 0.14;
+              if (abs(q.y) < pole) {
+                float anchor = p.y < 0.0 ? -pole : pole;
+                along = clamp((closest + taper * (anchor - p.y) * chord.y)
+                  / max(1e-8, cross2 + taper * chord.y * chord.y), 0.0, end);
+                q = p + along * chord;
+              }
+              float widening = 1.0 + 0.11 * abs(q.y);
+              float foot = max(pole - abs(q.y), 0.0);
+              float distance2 = (dot(q.xz, q.xz) + taper * foot * foot) / (widening * widening);
+              if (distance2 < hit.jetPoint.w) hit.jetPoint = vec4(q, distance2);
+            }
+          #endif
           if (u_ink > 0.5 && (abs(p.y) < 0.25 || abs(next.y) < 0.25 || p.y * next.y < 0.0)) {
             planeFrom -= inkHeight(p);
             planeTo -= inkHeight(next);
@@ -430,10 +632,13 @@
           a = nextA;
         }
       }
+      #ifdef THEME_PREVIEW
+        if (collect && outflow && u_jet.x < 0.5) straightJet(origin, direction, directPole, hit);
+      #endif
       return hit;
     }
     RayHit traceRay(vec3 origin, vec3 direction) {
-      return traceLayers(origin, direction, 0.0);
+      return traceLayers(origin, direction, 0.0, 0.0);
     }
     vec3 surfaceDifferential(vec3 origin, vec3 direction, vec3 point) {
       // At an occlusion edge adjacent fragments can hit different image
@@ -442,12 +647,52 @@
       RayHit neighbour = traceRay(origin, direction);
       vec3 delta = neighbour.point - point;
       if (dot(delta, delta) > 0.09) {
-        RayHit behind = traceLayers(origin, direction, 1.0);
+        RayHit behind = traceLayers(origin, direction, 1.0, 0.0);
         vec3 other = behind.point - point;
         if (behind.material > 0.5 && dot(other, other) < dot(delta, delta)) delta = other;
       }
       return delta;
     }
+    #ifdef THEME_PREVIEW
+      // A ray just skimming the source sees little gas. Let the bright
+      // spine emerge first and give the sheath a softer, longer onset.
+      float jetFoot(RayHit ray, float elevation, float impact, float across) {
+        // The apparent shadow is larger than the A emitter. Both sides of
+        // the photon ring must see the same continuous falloff, including
+        // when the surface behind the gas changes from shadow to sky.
+        float tilt = sign(ray.jetPoint.y) * elevation;
+        float facing = smoothstep(-0.22, 0.22, tilt);
+        float radius = max(0.001, max(u_jet.z * (1.0 + 0.21 * u_jet.x), jetShadow * u_wave.x));
+        // Measure across the spin axis in the same camera frame as the
+        // shadow. The closest point on a clipped ray can jump at the rim.
+        float shoulder = smoothstep(0.0, 1.32, abs(across) / radius);
+        float depth = (0.21 + 0.09 * u_jet.x + 0.73 * tilt * tilt) * facing;
+        float inset = jetShadow * (1.0 - u_wave.y);
+        float limb = jetShadow + 0.04 - depth - inset + (0.36 + 0.52 * inset) * shoulder;
+        float emergence = smoothstep(limb - 0.17, limb + 0.35, impact);
+        float contact = mix(emergence, 1.0, smoothstep(0.66, 1.07, u_jet.w));
+        if (u_jet.x < 0.5 || ray.material != 0.0) return contact;
+        float spine = exp(-ray.jetPoint.w * 7.0);
+        // The approaching pole brightens over a shorter optical path.
+        // At the equator both poles have exactly the same profile.
+        float receding = -sign(ray.jetPoint.y) * elevation;
+        float path = mix(0.68, 1.85, smoothstep(-0.18, 0.18, receding));
+        float column = smoothstep(0.0, mix(0.62, 0.14, spine) * path, ray.jetVolume.w);
+        float inside = smoothstep(0.0, mix(0.14, 0.055, spine), ray.jetDepth);
+        // Preserve a soft leading edge as the wave crosses the shadow.
+        // Only the closing sweep at the equator needs full coverage.
+        float body = inside * mix(column, 1.0, smoothstep(0.59, 0.78, u_switch.y));
+        return contact * mix(body, 1.0, smoothstep(0.84, 0.92, u_switch.y));
+      }
+      float jetDiskCover(vec3 point) {
+        // The emitting disk has a thin atmosphere on both faces. It meets
+        // the expanding volume just before the equatorial plane does.
+        vec3 skin = point;
+        skin.y = 0.24 + 0.015 * length(point.xz);
+        float gap = min(jetWall(skin), u_jet.y - length(skin));
+        return smoothstep(-0.14, 0.14, gap);
+      }
+    #endif
     vec4 shadeHit(RayHit hit, vec3 pointDx, vec3 pointDy, vec4 skyLight) {
       vec3 emission = vec3(0.0);
       float alpha = hit.alpha;
@@ -514,8 +759,28 @@
         localDay = u_switch.w;
         float tSwitch = u_switch.y;
         float toDay = u_switch.z;
+        float phase = u_switch.x == 4.0 ? tSwitch : mix(1.0 - tSwitch, tSwitch, toDay);
         float radial = length(screen);
         float front = radial - u_wave.x;
+        vec2 unrolled = vec2(screen.x * cos(screenRoll) - screen.y * sin(screenRoll),
+                            screen.x * sin(screenRoll) + screen.y * cos(screenRoll));
+        float shadowEdge = length(unrolled - vec2(u_wave.z, 0.30)) - u_wave.x;
+        float axis = abs(screen.x);
+        float jetSpread = smoothstep(0.30, 1.0, phase);
+        #ifdef THEME_PREVIEW
+          float charge = smoothstep(0.012, 0.211, phase);
+          float release = smoothstep(0.222, 0.269, phase);
+          float buildup = charge * (1.0 - release);
+          float theta = atan(abs(screen.x), max(0.00001, abs(screen.y)));
+          if (u_switch.x == 4.0 && u_jet.x > 0.5) {
+            // A small contraction and recoil follows the disk, while the
+            // observer and the two poles stay on the same spin axis.
+            float squeeze = (0.046 + 0.040 * smoothstep(0.156, 0.22, phase)) * buildup
+              - 0.023 * release * (1.0 - smoothstep(0.269, 0.39, phase));
+            float offset = radial - 0.48;
+            screen *= 1.0 + squeeze * exp(-offset * offset * 10.0);
+          }
+        #endif
         if (u_switch.x == 1.0) {
           float inside = (1.0 - smoothstep(-0.025, 0.025, front)) * smoothstep(0.075, 0.14, tSwitch);
           localDay = mix(1.0 - toDay, toDay, inside);
@@ -528,8 +793,51 @@
         }
       #endif
       vec3 direction = normalize(forward * focal + screen.x * right + screen.y * up);
-      RayHit hit = traceRay(origin, direction);
+      RayHit hit = traceLayers(origin, direction, 0.0, 1.0);
       hit = orientSky(hit, origin, direction, right, up, forward, screenRoll);
+      #ifdef THEME_LENS
+        bool foregroundDisk = hit.material > 0.5 && hit.order < 0.5;
+      #endif
+      #ifdef THEME_PREVIEW
+        float jetDay = (1.0 - smoothstep(0.0, 0.055, axis - u_wave.x)) * smoothstep(0.30, 0.39, phase);
+        float coneDepth = 0.0, diskFlash = 0.0, surface = 0.0, foot = 1.0;
+        float polarWeight = smoothstep(0.0, 0.22, 1.57079633 - theta);
+        float jetCover = 0.0;
+        float jetPixel = max(0.012, 1.4 * u_wave.w * cameraDistance / focal);
+        float jetImpact = length(cross(origin, direction));
+        float jetAcross = cameraDistance * dot(direction, right);
+        if (u_switch.x == 4.0) {
+          // The silhouette and colour change use the very same ray hit.
+          // The two finite lobes meet on the disk at the end of the sweep.
+          float closeEquator = smoothstep(1.536, 1.57079, u_jet.w);
+          float depth = hit.jetDepth + closeEquator * jetPixel;
+          jetCover = smoothstep(-jetPixel, jetPixel, depth);
+          coneDepth = depth * focal / cameraDistance;
+
+          // Captured rays can see gas in front of the core. Its near pole
+          // projects inside the shadow while the far pole is foreshortened.
+          foot = jetFoot(hit, origin.y / cameraDistance, jetImpact, jetAcross);
+          jetCover *= foot;
+
+          if (hit.material > 0.5) {
+            surface = hit.alpha * (1.0 - jetCover);
+            float diskDay = jetDiskCover(hit.point);
+            diskFlash = surface * 4.0 * diskDay * (1.0 - diskDay);
+            jetCover = max(jetCover, diskDay);
+          }
+          localDay = mix(1.0 - toDay, toDay, jetCover);
+        } else if (u_switch.x == 2.0) {
+          // Light reaches the distant disk first. The near rim stays in
+          // silhouette until the widening jet overtakes it.
+          float delay = foregroundDisk ? max(0.0, 0.075 * hit.point.z) * (1.0 - smoothstep(0.3, 0.9, jetSpread)) : 0.0;
+          float lit = 1.0 - smoothstep(-0.025, 0.055, axis + delay - u_wave.x);
+          localDay = mix(jetDay, lit * smoothstep(0.30, 0.39, phase), hit.alpha);
+        } else if (u_switch.x == 3.0) {
+          float feather = mix(u_wave.y, 0.10, hit.alpha);
+          float depth = hit.material == 0.0 ? 0.24 : 0.0;
+          localDay = smoothstep(-feather, feather, shadowEdge - depth);
+        }
+      #endif
       vec3 pointDx = vec3(0.0), pointDy = vec3(0.0);
       vec3 skyDx = vec3(0.0), skyDy = vec3(0.0);
       vec2 screenDx = vec2(0.0), screenDy = vec2(0.0);
@@ -560,7 +868,27 @@
       // physical surface, rather than cutting a black band out of the rear arc.
       bool throughDisk = hit.material > 0.5 && light.a < 0.999;
       RayHit beneath = hit;
-      if (throughDisk) beneath = orientSky(traceLayers(origin, direction, 1.0), origin, direction, right, up, forward, screenRoll);
+      if (throughDisk) beneath = orientSky(traceLayers(origin, direction, 1.0, 1.0), origin, direction, right, up, forward, screenRoll);
+      #ifdef THEME_PREVIEW
+        float firstDay = localDay;
+        float gasVisibility = 1.0;
+        if (throughDisk && u_switch.x == 4.0) {
+          float depth = beneath.jetDepth + smoothstep(1.536, 1.57079, u_jet.w) * jetPixel;
+          float behind = smoothstep(-jetPixel, jetPixel, depth);
+          float rearFoot = jetFoot(beneath, origin.y / cameraDistance, jetImpact, jetAcross);
+          behind *= rearFoot;
+          if (beneath.material > 0.5) behind = max(behind, jetDiskCover(beneath.point));
+          localDay = mix(1.0 - toDay, toDay, behind);
+          // Attenuate the radiance from behind the rim, never average the
+          // signed distances across it. A false zero creates a glowing seam.
+          if (hit.jetDepth < 0.0) {
+            gasVisibility = 1.0 - hit.alpha;
+            foot = rearFoot;
+            coneDepth = depth * focal / cameraDistance;
+          }
+        }
+        float rearDay = localDay;
+      #endif
       vec3 beneathDx = vec3(0.0), beneathDy = vec3(0.0);
       vec3 beneathSkyDx = vec3(0.0), beneathSkyDy = vec3(0.0);
       #ifdef HAS_DERIVATIVES
@@ -636,9 +964,13 @@
             subDx = surfaceDifferential(origin, subRayDx, subHit.point);
             subDy = surfaceDifferential(origin, subRayDy, subHit.point);
           }
+          #ifdef THEME_PREVIEW
+            // A subpixel near the rim may see only the rear surface.
+            localDay = subHit.material == hit.material && subHit.order == hit.order ? firstDay : rearDay;
+          #endif
           vec4 subLight = shadeHit(subHit, subDx, subDy, skyLight);
           if (subHit.material > 0.5 && subLight.a < 0.999) {
-            RayHit subBeneath = traceLayers(origin, subRay, 1.0);
+            RayHit subBeneath = traceLayers(origin, subRay, 1.0, 0.0);
             subBeneath = orientSky(subBeneath, origin, subRay, right, up, forward, screenRoll);
             vec3 subBeneathDx = beneathDx, subBeneathDy = beneathDy;
             if (u_ink < 0.5 && subBeneath.material > 0.5
@@ -646,11 +978,46 @@
               subBeneathDx = surfaceDifferential(origin, subRayDx, subBeneath.point);
               subBeneathDy = surfaceDifferential(origin, subRayDy, subBeneath.point);
             }
+            #ifdef THEME_PREVIEW
+              localDay = rearDay;
+            #endif
             subLight += shadeHit(subBeneath, subBeneathDx, subBeneathDy, skyLight) * (1.0 - subLight.a);
           }
           samples += subLight;
         }
         light = mix(light, samples / sampleCount, edgeAA);
+      }
+      #ifdef THEME_PREVIEW
+        localDay = mix(rearDay, firstDay, hit.alpha);
+      #endif
+      #ifdef THEME_PREVIEW
+      // The finite-step orbit integrator puts the capture boundary near
+      // b = 2.588. Resolve the thin photon ring there, never over the
+      // foreground disk. Blur by one pixel's variance, conserving light.
+      if (u_ink < 0.5 && h2 > 6.0 && h2 < 7.4 && !(hit.material > 0.5 && hit.order < 0.5)) {
+        float pixel = cameraDistance / focal * max(length(screenDx), length(screenDy));
+        float width = sqrt(0.006 * 0.006 + pixel * pixel / 12.0);
+        float delta = (sqrt(h2) - 2.588) / width;
+        float core = exp(-0.5 * delta * delta) * 0.006 / width;
+        float ring = core * (0.35 + 0.08 * screen.x) * (1.0 - smoothstep(0.0, 0.7, u_chapter));
+        if (u_switch.x == 4.0) ring *= 1.0 - foot * gasVisibility * smoothstep(-0.009, 0.006, coneDepth) * (1.0 - smoothstep(0.69, 0.91, phase));
+        light.rgb = mix(light.rgb, daylight(vec3(1.0, 0.918, 0.768)), ring);
+        light.a += (1.0 - light.a) * ring;
+      }
+      #endif
+      // Fade the virtual illustration into the escaped sky. The jets
+      // extend past its bounds, all other transitions retain the crop.
+      float sceneFade = 1.0;
+      if (u_ink < 0.5 && hit.material > -0.5) {
+        sceneFade = mix(1.0 - smoothstep(0.70, 1.0, length((sceneUV - 0.5) * 1.7)), 1.0, u_chapter);
+        #ifdef THEME_PREVIEW
+          if (u_switch.x == 4.0) {
+            light = mix(skyLight, light, sceneFade);
+            surface *= sceneFade;
+            diskFlash *= sceneFade;
+            sceneFade = 1.0;
+          }
+        #endif
       }
       #ifdef THEME_LENS
         if (u_switch.x > 0.0) {
@@ -660,12 +1027,187 @@
           float ringWidth = max(0.0023, 0.75 * u_wave.w);
           float rim = exp(-delta / ringWidth);
           float halo = exp(-delta * 48.0);
-          float clear = hit.material > 0.5 && hit.order < 0.5 ? 1.0 - hit.alpha : 1.0;
-          float focus = smoothstep(0.0, 0.11, tSwitch) * (1.0 - smoothstep(0.22, 0.45, tSwitch));
-          float edge = exp(-abs(front) * 44.0) + 0.24 * exp(-abs(front) * 12.0);
-          float gleam = clear * focus * (1.25 * rim + 0.48 * halo)
-            + 0.56 * pulse * edge * smoothstep(0.08, 0.24, tSwitch);
-          vec3 hue = mix(vec3(0.44, 0.64, 0.88), warm, toDay);
+          float clear = foregroundDisk ? 1.0 - hit.alpha : 1.0;
+          float gleam = 0.0;
+          vec3 hue = warm;
+          if (u_switch.x == 1.0) {
+            float focus = smoothstep(0.0, 0.11, tSwitch) * (1.0 - smoothstep(0.22, 0.45, tSwitch));
+            float edge = exp(-abs(front) * 44.0) + 0.24 * exp(-abs(front) * 12.0);
+            gleam = clear * focus * (1.25 * rim + 0.48 * halo)
+              + 0.56 * pulse * edge * smoothstep(0.08, 0.24, tSwitch);
+            hue = mix(vec3(0.44, 0.64, 0.88), warm, toDay);
+          #ifdef THEME_PREVIEW
+          } else if (u_switch.x == 2.0) {
+            vec3 q = hit.jetPoint.xyz;
+            float h = abs(q.y);
+            float along = h - 18.0 * phase;
+            float extent = 16.0 * smoothstep(0.0, 0.32, phase);
+            float on = smoothstep(0.0, 0.075, phase) * (1.0 - smoothstep(extent, extent + 1.2, h))
+              * (1.0 - smoothstep(0.32, 0.66, phase));
+            float d2 = hit.jetPoint.w;
+            float veil = smoothstep(0.95, 2.30, h);
+            float strands = sin(q.x * 36.0 + along * 0.71) * sin(q.x * 21.0 - along * 1.37);
+            float core = exp(-24.0 * d2);
+            float sheath = veil * exp(-2.9 * d2) * (0.72 + 0.28 * strands);
+            // Sparse moving sparks in cylindrical cells around each jet.
+            vec2 cell = vec2(24.0 * q.x, 2.75 * along);
+            float seed = hash(floor(cell));
+            vec2 uv = fract(cell) - 0.5;
+            float spark = smoothstep(0.89, 0.98, seed) * exp(-20.0 * uv.x * uv.x - 6.0 * uv.y * uv.y)
+              * veil * exp(-2.0 * d2);
+            float wall = abs(axis - u_wave.x);
+            float flare = exp(-wall * 24.0) * smoothstep(0.33, 0.45, phase) * (1.0 - smoothstep(0.55, 0.92, phase));
+            gleam = on * (0.91 * core + 0.55 * sheath + 0.90 * spark)
+              + clear * (0.54 * flare + 0.61 * pulse * rim);
+            hue = mix(vec3(0.68, 0.80, 1.0), vec3(1.0, 0.96, 0.86), min(1.0, core + spark + flare));
+          } else if (u_switch.x == 4.0) {
+            // Before launch a pulse travels along the inner disk, narrows
+            // around the visible magnetic poles and breaks free at the nozzle.
+            float b = sqrt(h2);
+            clear = 1.0 - surface;
+            float side = sign(screen.y);
+            float farPole = smoothstep(-0.085, 0.085, -screen.y * origin.y / cameraDistance * 5.0);
+            float gather = smoothstep(0.015, 0.115, phase) * (1.0 - smoothstep(0.19, 0.257, phase));
+            float pinch = smoothstep(0.139, 0.216, phase) * (1.0 - smoothstep(0.222, 0.28, phase));
+            float flash = smoothstep(0.217, 0.242, phase) * (1.0 - smoothstep(0.242, 0.32, phase));
+            float focus = theta - 1.51 * (1.0 - charge);
+            float arcs = exp(-focus * focus * (10.0 + 43.0 * charge));
+            float shell = delta - 0.116 * (1.0 - charge);
+            float compression = exp(-abs(shell) * (36.0 + charge * 37.0));
+            float falloff = 3.1 + 12.0 * pinch - 1.4 * flash;
+            float outlet = exp(-hit.nozzleDistance2 * falloff);
+            if (throughDisk) outlet = mix(exp(-beneath.nozzleDistance2 * falloff), outlet, hit.alpha);
+            float ignition = (0.40 * smoothstep(0.084, 0.19, phase) + 0.56 * pinch + 1.6 * flash)
+              * (1.0 - smoothstep(0.26, 0.356, phase)) * outlet;
+            float corona = clear * (gather * ((0.26 + arcs) * rim + (0.12 + 0.5 * arcs) * halo
+              + (0.12 + 0.67 * arcs) * compression) + (0.15 * pulse + 0.41 * flash) * rim)
+              * (1.0 - smoothstep(-0.009, 0.006, coneDepth)) + ignition;
+            float launch = smoothstep(0.225, 0.265, phase);
+            float time = max(0.0, phase - 0.225);
+            float tail = 1.0 - smoothstep(0.735, 0.891, phase);
+            float plume = smoothstep(-0.090, 0.0, coneDepth);
+            float plasma = 0.0, heat = 0.0;
+            if (plume * launch * tail > 0.0) {
+              // The core is visible through the translucent outer rim. Its
+              // gas conceals the ring only where the sight line actually
+              // traverses a luminous part of the jet.
+              float power = launch * tail * gasVisibility * foot;
+              float opaque = power * foot * smoothstep(-0.002, 0.009, coneDepth)
+                * (1.0 - smoothstep(2.87, 4.3, b));
+              if (hit.material != 0.0) light = mix(light, vec4(vec3(toDay), 1.0), opaque);
+              RayHit flowHit = hit;
+              if (throughDisk && beneath.jetPoint.w < hit.jetPoint.w) flowHit = beneath;
+              vec3 q = flowHit.jetPoint.xyz;
+              float outletRadius = mix(jetShadow, jetCore, u_jet.x);
+              float axial = max(abs(q.y) - outletRadius, 0.0);
+              float reach = max(0.0, u_jet.y - outletRadius);
+              float arrival = 1.0 - smoothstep(reach - 0.54, reach + 0.68, axial);
+              float head = exp(-3.2 * (axial - reach) * (axial - reach));
+
+              // The spine outruns its two intertwined filaments. Advect the
+              // bright knots along the field while the pitch evolves slowly.
+              float width = 0.32 + 0.30 * smoothstep(0.0, 1.32, axial) + 0.035 * axial;
+              float x = dot(q, right) / width;
+              float along = axial - 21.5 * time;
+              float twist = 2.26 * axial - 12.2 * time + 1.35 * side;
+              float bend = pigmentNoise(vec2(0.43 * along, 7.2 * side)) - 0.5;
+              float offset = x - 0.10 * bend - 0.048 * sin(twist);
+              float spine = exp(-48.0 * offset * offset);
+              float ridge = offset - 0.39 * sin(twist + 0.55 * bend);
+              float opposite = offset + 0.49 * sin(twist * 0.71 + 0.42);
+              float coils = exp(-142.0 * ridge * ridge) * (0.58 + 0.35 * cos(twist))
+                + exp(-98.0 * opposite * opposite) * (0.50 - 0.36 * cos(twist * 0.71 + 0.42));
+              float knot = pigmentNoise(vec2(side * 7.3, 1.17 * along));
+              float surge = pigmentNoise(vec2(4.2 * offset, 0.84 * (axial - 16.5 * time) + side * 5.1));
+              float beam = spine * (0.32 + 1.03 * knot) + coils * (0.31 + 0.76 * surge) + 0.52 * head;
+              float jet = exp(-flowHit.jetPoint.w * 0.80 - 0.88 * x * x) * arrival
+                * (1.0 - smoothstep(0.55, 0.80, phase));
+
+              // Use the same delayed opening as the 3D wall. Wide streams
+              // travel at the local sheath velocity, fine fibers ride them.
+              vec4 volume = mix(hit.jetVolume, beneath.jetVolume, 1.0 - hit.alpha);
+              vec3 center = volume.xyz / max(0.001, volume.w);
+              float column = 1.0 - exp(-1.65 * volume.w);
+              // Close to the critical curve a ray can wind behind the
+              // source. Keep the direct stream separate from its echo.
+              float blend = u_jet.x * column * smoothstep(2.78, 4.20, b);
+              vec3 field = mix(q, center, blend);
+              float delay = jetLag(abs(field.y));
+              float localSin = (u_wave.x - delay * u_wave.y) * inversesqrt(1.0 + delay * delay);
+              float radius = max(0.02, max(u_jet.z, length(field) * localSin));
+              if (u_jet.x < 0.5) radius = max(0.02, (abs(q.y) * u_wave.x + straightOffset()) / max(0.001, u_wave.y));
+              float strand = dot(field, right) / radius;
+              float depth = mix(max(0.0, b - 2.54), max(0.0, length(center) - jetCore), 0.49 * blend);
+              float speed = mix(16.0, 8.5, smoothstep(0.13, 0.98, abs(strand)));
+              float advect = depth - speed * time;
+              float eddy = pigmentNoise(vec2(3.2 * strand, advect * 0.41 + side * 7.7)) - 0.5;
+              float warp = strand + eddy * 0.063 + 0.014 * sin(1.9 * advect + 0.63 * depth + side * 1.2);
+              float fiber = pigmentNoise(vec2(15.0 * warp, advect * 0.64 + side * 5.1));
+              float wisps = pigmentNoise(vec2(34.0 * warp + eddy, advect * 0.98));
+              float structure = 0.24 * eddy + 0.97 * fiber * fiber + 0.74 * wisps * wisps;
+              float edge = coneDepth + u_jet.x * (0.013 * eddy + 0.007 * (fiber - 0.5));
+              float curtain = exp(-abs(edge) / (0.016 + 0.016 * smoothstep(0.41, 0.70, phase)));
+              float veil = smoothstep(-0.010, 0.008, edge);
+              float limb = exp(-abs(coneDepth) / 0.005);
+              float wave = phase - 0.461 - 0.019 * depth;
+              float pressure = exp(-wave * wave * 340.0);
+              float shellLight = (0.32 + 0.56 * pressure) * curtain + 0.41 * limb;
+              float echoH = abs(flowHit.echoPoint.y);
+              float echo = u_jet.x * exp(-1.8 * flowHit.echoPoint.w - 5.4 * abs(b - 2.588))
+                * smoothstep(1.97, 2.65, echoH) * (1.0 - smoothstep(reach + jetCore, reach + 3.1, echoH));
+              float density = jet * (0.86 + 0.58 * beam) + echo * 0.39
+                + shellLight + (0.69 * veil + 0.28 * column) * (0.20 + 0.52 * structure);
+              heat = smoothstep(0.09, 1.24, jet * beam + 0.69 * structure + 0.33 * shellLight + 0.32 * head);
+              float launchCore = 1.0 - smoothstep(0.50, 0.64, phase);
+              float emission = 1.0 - exp(-1.7 * density);
+              // Dark sky can show through the thin gold sheath. Keep the
+              // luminous filaments clearly visible as fresh paper arrives.
+              emission *= mix(0.16 + 0.84 * max(heat, max(curtain, launchCore)), 1.0, toDay);
+              plasma = power * plume * polarWeight * (1.0 - 0.17 * farPole) * emission;
+              // A little scattered light wraps the outlet even after
+              // ignition. It cannot shine through the foreground disk.
+              float collar = exp(-6.0 * abs(b - jetShadow) - 0.96 * flowHit.jetPoint.w);
+              corona += 0.52 * collar * plume * launch * gasVisibility * (1.0 - smoothstep(0.42, 0.64, phase));
+            }
+            if (hit.material > 0.5 && tail > 0.0) {
+              float rDisk = length(hit.point.xz);
+              float frontR = 3.0 + 7.5 * (1.0 - charge);
+              float inward = exp(-1.57 * (rDisk - frontR) * (rDisk - frontR)) * gather;
+              float flashR = rDisk - 3.0 - (phase - 0.224) * 33.0;
+              float outward = exp(-0.89 * flashR * flashR) * launch;
+              float lane = mix(light.r, light.a - light.r, 1.0 - toDay);
+              float catchLight = (0.63 * inward + 0.46 * outward + 0.26 * buildup + 0.16 * launch * tail)
+                * (0.11 + 1.1 * lane) * (0.34 + 0.66 * exp(-axis * axis * 3.2));
+              corona += catchLight * surface * (1.0 - smoothstep(0.5, 0.73, phase));
+            }
+            // Lock colour to the original sky even when reversing playback.
+            // Night launches pale blue. Day launches gold against the night
+            // that the moving cone is already revealing behind the streams.
+            vec3 cool = mix(vec3(0.40, 0.70, 0.97), vec3(0.97, 0.995, 1.0), heat);
+            vec3 gold = mix(vec3(0.97, 0.78, 0.47), vec3(1.0, 0.98, 0.90), heat);
+            vec3 gas = mix(gold, cool, toDay);
+            vec3 accent = mix(vec3(0.91, 0.62, 0.21), vec3(0.39, 0.73, 1.0), toDay);
+            accent = mix(accent, mix(vec3(1.0, 0.92, 0.70), vec3(0.95, 1.0, 1.0), toDay),
+              clamp(0.35 * clear * rim + 0.72 * ignition + diskFlash, 0.0, 1.0));
+            float bright = 0.32 * diskFlash + corona;
+            hue = mix(accent, gas, plasma / max(0.0001, bright + plasma));
+            gleam = 1.0 - (1.0 - plasma) * exp(-bright);
+          } else {
+            // A moving bead, grazing rays and a warm corona cling to the
+            // critical curve. The disk continues to pass in front of it.
+            float turn = (0.68 - 2.0 * smoothstep(0.0, 0.91, tSwitch)) * PI;
+            float facing = dot(screen / max(0.0001, radial), vec2(cos(turn), sin(turn)));
+            float bead = exp(190.0 * (facing - 1.0));
+            float arc = exp(5.2 * (facing - 1.0));
+            float rays = 0.86 + 0.09 * sin(atan(screen.y, screen.x) * 73.0 + tSwitch * 3.0)
+              + 0.05 * cos(atan(screen.y, screen.x) * 51.0);
+            float strength = smoothstep(0.0, 0.18, tSwitch) * (1.0 - smoothstep(0.64, 1.0, tSwitch));
+            gleam = clear * strength * (1.6 * rim + 0.34 * halo
+              + rays * (0.72 * arc + 0.15) * exp(-delta * 26.0)
+              + bead * (1.2 * exp(-delta * 72.0) + 0.54 * exp(-delta * 14.0)));
+            hue = mix(vec3(1.0, 0.73, 0.39), vec3(1.0, 0.98, 0.92), max(bead, rim));
+          #endif
+          }
           light = mix(light, vec4(hue, 1.0), clamp(gleam, 0.0, 1.0));
           // Keep the afterimage attached to the traced disk. Its fine
           // structure and lensed sky return as the iris readjusts.
@@ -682,16 +1224,29 @@
           }
         }
       #endif
+      #ifdef THEME_PREVIEW
+        if (u_switch.x == 4.0) {
+          // A single view ray lights the two star layers, jet, disk and
+          // paper. Keep the catalogue's subpixel coverage, changing its
+          // ink only where that ray has passed through the jet.
+          float day = localDay;
+          float alpha = texture2D(u_catalogue, v_uv).a;
+          float gain = mix(1.0, 0.8, day) / mix(0.8, 1.0, toDay);
+          vec3 paper = mix(vec3(8.0,11.0,16.0), vec3(238.0,240.0,242.0), day);
+          vec3 tint = mix(vec3(20.0,35.0,46.0), vec3(198.0,209.0,218.0), day);
+          float vignette = length((v_uv - vec2(0.70,0.42)) / vec2(0.99,0.82));
+          paper = mix(paper, tint, 0.086 * max(0.0, 1.0 - vignette / 0.48));
+          vec3 star = mix(vec3(193.0,204.0,223.0), vec3(62.0,51.0,32.0), day);
+          vec3 base = mix(paper, star, min(1.0, alpha * gain)) / 255.0;
+          // Opaque frame. Store night emission coverage in the spare alpha
+          // channel for bloom; the white sky itself must never glow.
+          gl_FragColor = vec4(light.rgb + (1.0 - light.a) * base, light.a * (1.0 - day));
+          return;
+        }
+      #endif
       // Internal targets contain premultiplied light. The final pass converts
       // to straight alpha exactly once for the transparent WebGL canvas.
-      if (u_ink < 0.5 && hit.material > -0.5) {
-        float fade = 1.0 - smoothstep(0.70, 1.0, length((sceneUV - 0.5) * 1.7));
-        fade = mix(fade, 1.0, u_chapter);
-        // Fade foreground coverage into the escaped sky, rather than fading
-        // the already composited background and leaving a dark outer seam.
-        light = light * fade + skyLight * (1.0 - fade);
-      }
-      gl_FragColor = light;
+      gl_FragColor = mix(skyLight, light, sceneFade);
     }
   `;
 
@@ -747,6 +1302,9 @@
     uniform float u_chapter;
     uniform float u_entranceGlow;
     uniform float u_day;
+    #ifdef THEME_PREVIEW
+      uniform float u_opaqueJet;
+    #endif
     #ifdef BEAM
       // Red: where the beam is seen. Green: its plain outline, which the page
       // around this canvas is clipped to. See beamSource below.
@@ -798,6 +1356,9 @@
       glow *= 1.0 + 0.30 * u_entranceGlow;
       vec3 color = 1.0 - (1.0 - scene.rgb) * exp(-glow * 1.2);
       float alpha = max(scene.a, max(color.r, max(color.g, color.b)));
+      #ifdef THEME_PREVIEW
+        alpha = max(alpha, u_opaqueJet);
+      #endif
       #ifdef BEAM
         // The page behind this canvas shows day inside the beam's plain
         // outline and night outside it. Where the scene disagrees (the disk
@@ -1082,8 +1643,9 @@
   `;
 
   class BlackHole {
-    constructor(canvas, { style = 'minimal', orbit = false, lens = false } = {}) {
+    constructor(canvas, { style = 'minimal', orbit = false, lens = false, preview = false } = {}) {
       this.canvas = canvas;
+      this.preview = preview;
       this.lens = lens;
       // The debug page (debug/black-hole.html) orbits its own camera; the
       // site's pages never compile it in.
@@ -1281,7 +1843,7 @@
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
       this.sceneTarget = this.target();
       this.bloomTarget = this.target();
-      for (const name of ['inkTexture', 'inkLightTexture']) {
+      for (const name of ['inkTexture', 'inkLightTexture', ...(this.preview ? ['catalogueTexture'] : [])]) {
         this[name] = gl.createTexture();
         this.resources.push({ type: 'texture', value: this[name] });
         gl.bindTexture(gl.TEXTURE_2D, this[name]);
@@ -1307,9 +1869,11 @@
         if (this.disposed || this.lost || generation !== this.generation) return null;
         const specialize = source => (this.orbit ? '#define ORBIT\n' : '') + source.replace('uniform float u_ink;',
           `const float u_ink = ${style === 'ink' ? '1.0' : '0.0'};`);
+        const preview = this.preview && style === 'minimal' ? '#define THEME_PREVIEW\n' : '';
         const theme = {
-          scene: this.program((this.lens && style === 'minimal' ? '#define THEME_LENS\n' : '') + specialize(sceneSource)),
-          composite: this.program(specialize(compositeSource)),
+          scene: this.program((this.lens && style === 'minimal' ? '#define THEME_LENS\n' : '')
+            + preview + specialize(sceneSource)),
+          composite: this.program(preview + specialize(compositeSource)),
           bloom: null,
           particleSky: null,
         };
@@ -1574,7 +2138,7 @@
       gl.uniform1i(program.uniforms[name], index);
     }
 
-    render(time, x, y, chapter = this.chapter, entranceGlow = 0, transition = null) {
+    render(time, x, y, chapter = this.chapter, entranceGlow = 0, transition = null, catalogue = null) {
       this.chapter = Math.max(0, Math.min(1, Number(chapter) || 0));
       this.pointer = [Number(x) || 0, Number(y) || 0];
       entranceGlow = Math.max(0, Math.min(1, Number(entranceGlow) || 0));
@@ -1632,13 +2196,28 @@
       gl.uniform1f(scene.uniforms.u_chapter, this.chapter);
       gl.uniform1f(scene.uniforms.u_pitch, this.pitch);
       if (orbit) gl.uniform4fv(scene.uniforms.u_orbit, orbit);
+      const jets = transition?.kind === 'jets';
+      if (scene.uniforms.u_catalogue != null) {
+        this.texture(scene, 'u_catalogue', this.catalogueTexture, 4);
+        if (jets && catalogue) {
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, catalogue);
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        }
+      }
       if (scene.uniforms.u_switch != null) {
         gl.uniform1f(scene.uniforms.u_afterimage, transition?.afterimage || 0);
-        gl.uniform4f(scene.uniforms.u_switch, Number(Boolean(transition)), transition?.progress || 0,
+        const mode = { lens: 1, column: 2, eclipse: 3, jets: 4 }[transition?.kind] || 0;
+        gl.uniform4f(scene.uniforms.u_switch, mode, transition?.progress || 0,
           Number(Boolean(transition?.opening)), transition?.day ?? this.day);
-        if (transition) {
+        if (mode === 4) {
+          gl.uniform4f(scene.uniforms.u_wave, Math.sin(transition.physical), Math.cos(transition.physical), transition.lag, 2 * crop[3] / this.height);
+          gl.uniform4f(scene.uniforms.u_jet, Number(transition.bending), transition.reach, transition.nozzle, transition.physical);
+        } else if (mode) {
           const { radius, width, pull, scale } = transition;
-          gl.uniform4f(scene.uniforms.u_wave, radius / scale, width / scale, pull / scale, 2 * crop[3] / this.height);
+          gl.uniform4f(scene.uniforms.u_wave, radius / scale, width / scale, (transition.shift ?? pull) / scale, 2 * crop[3] / this.height);
         }
       } else if (!beam) gl.uniform1f(scene.uniforms.u_day, this.day);
       // ANGLE can retain samplers from an unreachable theme branch. Bind all
@@ -1651,6 +2230,7 @@
       if (this.particleSky) gl.uniform1f(scene.uniforms.u_starInset, this.particleSky.inset);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
+      // Fade the disk's bloom with the moving front in both directions.
       // A full daylight frame inks the disk instead of lighting it: no glow.
       const daylight = transition?.day ?? this.day;
       if (this.style !== 'ink' && (daylight < 1 || beam)) {
@@ -1675,6 +2255,7 @@
       gl.uniform4fv(composite.uniforms.u_crop, crop);
       gl.uniform1f(composite.uniforms.u_chapter, this.chapter);
       gl.uniform1f(composite.uniforms.u_entranceGlow, entranceGlow);
+      if (composite.uniforms.u_opaqueJet != null) gl.uniform1f(composite.uniforms.u_opaqueJet, Number(jets));
       if (beam) {
         this.texture(composite, 'u_beamMask', this.beamPrograms.target.texture, 3);
         gl.uniform3fv(composite.uniforms.u_beamNight, beam.night);
@@ -1978,24 +2559,24 @@
     // and focal length, and page pixels per screen unit. This mirrors the
     // scene shader, where the hole lies at the point the shifted screen
     // coordinates reach zero.
-    jetCamera() {
+    jetCamera(pointer = this.pointer) {
       if (!this.ready || !this.crop || !this.sceneWidth) return null;
       const rect = this.canvas.getBoundingClientRect();
       const chapter = this.chapter;
-      const [x, y] = (this.pointer || [0, 0]).map(value => value * (1 - chapter));
+      const [x, y] = (pointer || [0, 0]).map(value => value * (1 - chapter));
       const ink = this.style === 'ink' ? 1 : 0;
       const [left, bottom, width, height] = this.viewCrop();
       const aspect = this.sceneWidth / this.sceneHeight;
-      const sceneX = 0.5 + (left + width / 2 - 0.5) * chapter + (0.06 * ink * (1 - chapter) + 0.012 * x) / (2 * aspect);
-      const sceneY = 0.5 + (bottom + height / 2 - 0.5) * chapter + (0.009 * y - 0.01 * ink * (1 - chapter)) / 2;
+      const sceneX = this.orbit ? 0.5 : 0.5 + (left + width / 2 - 0.5) * chapter + (0.06 * ink * (1 - chapter) + 0.012 * x) / (2 * aspect);
+      const sceneY = this.orbit ? 0.5 : 0.5 + (bottom + height / 2 - 0.5) * chapter + (0.009 * y - 0.01 * ink * (1 - chapter)) / 2;
       const degree = Math.PI / 180;
       return {
         x: rect.left + (sceneX - left) / width * rect.width,
         y: rect.top + (1 - (sceneY - bottom) / height) * rect.height,
-        roll: (18 * (1 - chapter) + x * 1.4) * degree,
-        inclination: ((ink ? 83 : 81) + y * 3.8) * degree,
-        azimuth: x * 0.1 * (1 - ink),
-        distance: 31.78443,
+        roll: this.orbit?.roll ?? (18 * (1 - chapter) + x * 1.4) * degree,
+        inclination: this.orbit?.inclination ?? ((ink ? 83 : 81) + y * 3.8) * degree,
+        azimuth: this.orbit?.azimuth ?? x * 0.1 * (1 - ink),
+        distance: this.orbit?.distance ?? 31.78443,
         focal: (ink ? 3.7 : 4.05) * (1 - 0.66 * chapter),
         // Page pixels per screen unit; the entrance magnifies them.
         scale: this.sceneHeight / 2 * (this.crop[3] / height),

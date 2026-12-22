@@ -15,9 +15,9 @@
     uniform vec2 u_pan;          // CSS px the sky has turned down, now and before
     uniform float u_trails, u_amount;
     uniform vec4 u_night, u_day;  // RGB and gain from the shared sky palette
-    uniform vec4 u_theme;        // lens active, day, fade, opening
+    uniform vec4 u_theme;        // mode (0 uniform, 1 lens, 2 column, 3 eclipse), day, fade, opening
     uniform vec4 u_front;        // centre, radius and width in stage CSS pixels
-    uniform float u_pull;        // radial pull
+    uniform vec3 u_lens;         // radial pull, jet normal
     varying vec3 v_color;
     uniform vec4 u_quiet;        // padded CSS bounds; inverted when absent
     varying vec3 v_tile;
@@ -47,11 +47,19 @@
         // Assign its theme at the resulting position so the edge stays on
         // the page's visible boundary, even as a star crosses it.
         vec2 offset = p - u_front.xy;
-        float distance = length(offset);
-        float t = (distance - u_front.z) / u_front.w;
-        p -= offset / max(distance, 1.0) * (u_pull * exp(-t * t));
-        float inside = 1.0 - smoothstep(-8.0, 8.0, length(p - u_front.xy) - u_front.z);
-        float day = mix(1.0 - inside, inside, u_theme.w);
+        float day;
+        if (u_theme.x < 1.5) {
+          float distance = length(offset);
+          float t = (distance - u_front.z) / u_front.w;
+          p -= offset / max(distance, 1.0) * (u_lens.x * exp(-t * t));
+          float inside = 1.0 - smoothstep(-8.0, 8.0, length(p - u_front.xy) - u_front.z);
+          day = mix(1.0 - inside, inside, u_theme.w);
+        } else if (u_theme.x < 2.5) {
+          float across = abs(dot(offset, u_lens.yz));
+          day = 1.0 - smoothstep(-8.0, 8.0, across - u_front.z);
+        } else {
+          day = smoothstep(-u_front.w, u_front.w, length(offset) - u_front.z);
+        }
         tone = mix(u_night, u_day, day);
         // Soften the star as it changes polarity on the passing front.
         tone.a *= 1.0 - 2.4 * day * (1.0 - day);
@@ -331,11 +339,15 @@
       if (quiet) gl.uniform4f(u.u_quiet, quiet.left - 8, quiet.top - 6, quiet.left + quiet.width + 8, quiet.top + quiet.height + 6);
       else gl.uniform4f(u.u_quiet, 1, 1, 0, 0);
       const front = state.transition;
-      if (front) {
-        gl.uniform4f(u.u_front, front.x, front.y, front.radius, front.width);
-        gl.uniform1f(u.u_pull, front.pull);
+      const mode = { lens: 1, column: 2, eclipse: 3 }[front?.kind] || 0;
+      if (mode === 3) {
+        gl.uniform4f(u.u_front, front.x + front.shift, front.y - front.scale * 0.30, front.radius, front.width);
+      } else if (mode) {
+        const roll = front.roll || 0;
+        gl.uniform4f(u.u_front, front.x, front.y, front.radius, Math.max(1, front.width || 1));
+        gl.uniform3f(u.u_lens, front.pull || 0, Math.cos(roll), -Math.sin(roll));
       }
-      gl.uniform4f(u.u_theme, Number(Boolean(front)), Number(state.day), state.fade, front?.opening ? 1 : 0);
+      gl.uniform4f(u.u_theme, mode, Number(state.day), state.fade, front?.opening ? 1 : 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.drawArrays(gl.TRIANGLES, 0, this.stars.length * 6);
       this.previous = { ...state };

@@ -335,6 +335,270 @@ await test('the beam leaves the hole along the spin axis, rolled with the disk, 
   page.finish();
 });
 
+// Exercise the actual site click handler and switcher on the hero's clock.
+const previewSource = (await Promise.all(['site-theme', 'theme-preview'].map(name =>
+  readFile(new URL(`../js/${name}.js`, import.meta.url), 'utf8')))).concat(source).join('\n');
+
+function loadPreview(search, reduced = false, camera = heroCamera(18 * degree)) {
+  let now = 0;
+  const writes = [], assets = [], styles = new Map();
+  const sphere = { setAttribute() {} };
+  const canvas = new EventTarget(), motion = Object.assign(new EventTarget(), { matches: reduced });
+  const stage = Object.assign(new EventTarget(), {
+    style: { setProperty: (k, v) => styles.set(k, v), removeProperty: k => styles.delete(k) },
+    dataset: {}, closest: () => stage,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 800 }),
+    querySelector: selector => selector === '.black-hole-switch' ? sphere : stage,
+  });
+  const document = Object.assign(new EventTarget(), {
+    documentElement: { dataset: {}, classList: { add() {}, remove() {} } },
+    createElement: () => ({}), head: { append: (...nodes) => assets.push(...nodes) },
+    querySelectorAll: () => [sphere],
+    querySelector: selector => selector === '#hero-stage' ? stage : selector === '#black-hole-canvas' ? canvas : null,
+    closest: () => sphere,
+  });
+  const window = Object.assign(new EventTarget(), {
+    location: { search }, SiteBlackHole: { live: () => true, jetCamera: () => camera },
+  });
+  runInNewContext(previewSource, {
+    window, location: window.location, document, CustomEvent, URLSearchParams,
+    localStorage: { getItem: () => 'dark', setItem: (key, value) => writes.push([key, value]) },
+    matchMedia: () => motion, performance: { now: () => now },
+    requestAnimationFrame() {}, cancelAnimationFrame() {},
+  });
+  const preview = window.ThemePreview;
+  return {
+    preview, assets, styles,
+    click() { document.dispatchEvent(new Event('click')); },
+    frame() { now += 32; preview.step(); },
+    finish() { for (let i = 0; i < 160 && preview.target; i++) this.frame(); },
+    resize() { window.dispatchEvent(new Event('resize')); },
+    assertSettled(theme) {
+      assert.equal(window.SiteTheme.current, theme);
+      assert.equal(preview.target, undefined);
+      assert.equal(preview.current, undefined);
+      assert.equal(stage.dataset.transition, undefined);
+      assert.equal(styles.size, 0, 'no temporary mask survives a switch');
+      assert.deepEqual(writes, [], 'preview leaves the saved theme alone');
+    },
+  };
+}
+
+await test('unrelated and unknown query parameters leave the preview unloaded', () => {
+  for (const query of ['', '?effects=preview', '?transition=other']) {
+    const site = loadPreview(query);
+    assert.equal(site.preview, undefined);
+    assert.equal(site.assets.length, 0);
+  }
+});
+
+for (const kind of ['lens', 'jets', 'column', 'eclipse']) {
+  await test(`${kind} previews both directions and reverses on the same timeline`, () => {
+    const site = loadPreview(`?intro=short&transition=${kind}`);
+    for (const target of ['light', 'dark']) {
+      site.click();
+      assert.equal(site.preview.target, target);
+      site.frame();
+      assert.equal(site.preview.current.kind, kind);
+      assert.equal(site.preview.current.opening, target === 'light');
+      site.finish();
+      site.assertSettled(target);
+    }
+    site.click();
+    for (let i = 0; i < 6; i++) site.frame();
+    const before = site.preview.current.progress;
+    site.click();
+    assert.equal(site.preview.target, 'dark');
+    assert.equal(site.preview.current.progress, before);
+    site.frame();
+    assert.ok(site.preview.current.progress < before);
+    site.finish();
+    site.assertSettled('dark');
+  });
+}
+
+await test('the jet comparison changes the ray path while preserving the paused volume', () => {
+  const site = loadPreview('?transition=jets');
+  const { preview, styles } = site;
+  preview.seek(0.59);
+  site.frame();
+  assert.equal(preview.paused, true);
+  assert.equal(preview.current.bending, true);
+  const { physical, reach, nozzle, lag } = preview.current;
+  for (const bending of [false, true]) {
+    preview.setBending(bending);
+    site.frame();
+    const front = preview.current;
+    assert.equal(front.bending, bending);
+    assert.equal(front.progress, 0.59);
+    assert.ok(lag > 0);
+    assert.deepEqual([front.physical, front.reach, front.nozzle, front.lag], [physical, reach, nozzle, bending ? lag : 0]);
+    assert.equal(styles.has('--jet-clip'), false);
+    assert.equal(styles.has('--jet-overlap'), false);
+  }
+  site.click();
+  assert.equal(preview.paused, false);
+  assert.equal(preview.target, 'dark');
+  site.frame();
+  assert.ok(preview.current.progress < 0.59);
+  site.finish();
+  site.assertSettled('dark');
+});
+
+await test('a straight jet holds the final frame until playback resumes', () => {
+  const site = loadPreview('?transition=jets&bending=off');
+  site.preview.seek(1);
+  site.frame();
+  assert.equal(site.preview.current.bending, false);
+  assert.equal(site.preview.current.progress, 1);
+  assert.equal(site.preview.paused, true);
+  site.preview.pause(false);
+  site.finish();
+  site.assertSettled('light');
+});
+
+await test('changing jet speed mid-flight preserves the current phase', () => {
+  const site = loadPreview('?transition=jets');
+  const { preview } = site;
+  site.click();
+  site.frame();
+  const delta = preview.current.progress;
+  preview.setSlow(true);
+  for (let i = 0; i < 3; i++) site.frame();
+  assert.ok(Math.abs(preview.current.progress - 2 * delta) < 1e-10);
+  preview.pause(true);
+  preview.setSlow(false);
+  site.frame();
+  preview.pause(false);
+  site.frame();
+  assert.ok(Math.abs(preview.current.progress - 3 * delta) < 1e-10);
+  site.finish();
+  site.assertSettled('light');
+});
+
+await test('the jet reaches the corner rays without enclosing the observer', () => {
+  for (const scale of [280, 450, 800]) {
+    const camera = { ...heroCamera(), scale };
+    const site = loadPreview('?transition=jets', false, camera);
+    // The most distant corner on the mock stage is the bottom right.
+    // Its impact parameter is the closest approach of its straight ray.
+    const corner = Math.hypot(1000 - camera.x, 800 - camera.y) / scale;
+    const impact = camera.distance * corner / Math.hypot(camera.focal, corner);
+    for (const progress of [0.389, 0.59, 0.955]) {
+      site.preview.seek(progress);
+      site.frame();
+      const { physical, reach, nozzle } = site.preview.current;
+      assert.ok(reach > impact && reach < camera.distance);
+      assert.equal(nozzle, 0.62);
+      if (progress === 0.389) assert.equal(physical, 0);
+      if (progress === 0.955) assert.equal(physical, Math.PI / 2);
+    }
+  }
+});
+
+await test('the cone opens after the jet launches, with the same timing in both directions', () => {
+  const site = loadPreview('?transition=jets&speed=slow');
+  for (const target of ['light', 'dark']) {
+    site.click();
+    for (let i = 0; i < 44; i++) site.frame();
+    const front = site.preview.current;
+    assert.equal(front.physical, 0);
+    assert.ok(front.reach > 0);
+    assert.equal(front.nozzle, 0.62, 'the cylinder reaches full width before the cone opens');
+    assert.equal(front.coverage, 0);
+    assert.equal(front.day, Number(target === 'dark'));
+    for (let i = 0; i < 47; i++) site.frame();
+    assert.ok(front.physical > 0 && front.physical < Math.PI / 2);
+    assert.ok(front.coverage > 0 && front.coverage < 1);
+    site.finish();
+    site.assertSettled(target);
+  }
+});
+
+await test('the world cone opens independently of camera inclination with monotonic daylight', () => {
+  const views = [77, 85].map(pitch =>
+    loadPreview('?transition=jets&speed=slow', false, { ...heroCamera(), inclination: pitch * degree }));
+  for (const target of ['light', 'dark']) {
+    for (const site of views) site.click();
+    let previous = { physical: 0, outer: 0, coverage: 0, day: Number(target === 'dark') };
+    for (let frame = 0; frame < 160; frame++) {
+      for (const site of views) site.frame();
+      const [first, second] = views.map(site => site.preview.current);
+      assert.equal(first?.physical, second?.physical);
+      if (!first) break;
+      const { physical, lag, coverage, day } = first;
+      assert.equal(lag, second.lag);
+      const outer = physical - Math.atan(lag);
+      assert.ok(outer >= previous.outer - 1e-12 && outer <= physical);
+      if (first.progress > 0.5 && first.progress < 0.8) assert.ok(outer < physical);
+      assert.ok(physical >= previous.physical && physical <= Math.PI / 2);
+      assert.ok(coverage >= previous.coverage);
+      assert.ok(target === 'light' ? day >= previous.day : day <= previous.day);
+      previous = { physical, outer, coverage, day };
+    }
+    assert.equal(previous.physical, Math.PI / 2);
+    assert.equal(previous.outer, Math.PI / 2);
+    assert.equal(previous.coverage, 1);
+    assert.equal(previous.day, Number(target === 'light'));
+    for (const site of views) site.assertSettled(target);
+  }
+});
+
+await test('reversing during charge, launch, expansion or recovery retraces the same jet', () => {
+  const site = loadPreview('?transition=jets');
+  for (const start of ['dark', 'light']) {
+    for (const phase of [0.12, 0.32, 0.65, 0.95]) {
+      site.click();
+      const frames = [];
+      while (site.preview.current.progress < phase) {
+        assert.ok(frames.length < 160, 'jet advances to the requested phase');
+        site.frame();
+        frames.push({ ...site.preview.current });
+      }
+      site.click();
+      assert.equal(site.preview.target, start);
+      assert.deepEqual({ ...site.preview.current }, frames.pop(), 'reversal preserves the displayed frame');
+      for (const expected of frames.reverse()) {
+        site.frame();
+        const front = site.preview.current;
+        assert.equal(front.opening, expected.opening);
+        for (const key of ['progress', 'physical', 'lag', 'reach', 'nozzle', 'coverage', 'day']) {
+          assert.ok(Math.abs(front[key] - expected[key]) < 1e-10, key);
+        }
+      }
+      site.finish();
+      site.assertSettled(start);
+    }
+    site.click();
+    site.finish();
+  }
+});
+
+await test('slow preview stretches the same animation to three times its duration', () => {
+  const normal = loadPreview('?transition=lens');
+  const slow = loadPreview('?transition=lens&speed=slow');
+  normal.click();
+  slow.click();
+  for (let i = 0; i < 15; i++) {
+    normal.frame();
+    for (let j = 0; j < 3; j++) slow.frame();
+  }
+  assert.ok(Math.abs(normal.preview.current.radius - slow.preview.current.radius) < 1e-6);
+  slow.finish();
+  slow.assertSettled('light');
+});
+
+await test('reduced motion switches immediately and resizing settles an active preview', () => {
+  const calm = loadPreview('?transition=lens', true);
+  calm.click();
+  calm.assertSettled('light');
+  const site = loadPreview('?transition=jets');
+  site.click();
+  site.frame();
+  site.resize();
+  site.assertSettled('light');
+});
+
 
 // Load the same click handler and controllers used by the home page.
 const lensScripts = (await Promise.all(['site-theme', 'theme-lens'].map(name =>

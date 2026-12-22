@@ -1,0 +1,232 @@
+/* Follow the same visibility as the sphere, including a return to the hero. */
+.theme-preview[hidden], .theme-preview #theme-preview-options[hidden],
+html:is(.is-loading, .is-content, .is-catalog) .theme-preview,
+.hero:not(.intro-complete) .theme-preview,
+.hero-stage:has(.black-hole-switch[hidden]) .theme-preview { display: none; }
+
+.theme-preview {
+  --preview-height: 36px;
+  --preview-padding: 14px;
+  position: absolute;
+  z-index: 4;
+  top: max(env(safe-area-inset-top), clamp(6px, 4svh - 12px, 26px));
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  background: color-mix(in srgb, var(--space) 94%, transparent);
+  border: 1px solid var(--chapter-rule);
+  color: var(--chapter-muted);
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+}
+.theme-preview #theme-preview-options,
+.theme-preview [role="radiogroup"] { display: flex; }
+.theme-preview label { position: relative; }
+.theme-preview input[type="radio"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.theme-preview label span,
+.theme-preview button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--preview-height);
+  min-width: var(--preview-height);
+  padding: 0 var(--preview-padding);
+  border: 0;
+  background: none;
+}
+.theme-preview input:checked + span,
+.theme-preview button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--chapter-text) 7%, transparent);
+  box-shadow: inset 0 -2px var(--red);
+  color: var(--chapter-text);
+}
+.theme-preview input:focus-visible + span,
+.theme-preview button:focus-visible { outline: 1px solid var(--chapter-text); outline-offset: -3px; }
+.theme-preview :is(label, button):hover { color: var(--chapter-text); }
+.theme-preview .theme-preview-speed,
+.theme-preview .theme-preview-play {
+  border-left: 1px solid var(--chapter-rule);
+}
+.theme-preview .theme-preview-play {
+  color: var(--chapter-text);
+  gap: 7px;
+}
+.theme-preview-play::before {
+  content: "";
+  border-left: 8px solid var(--red);
+  border-block: 5px solid transparent;
+}
+.theme-preview .theme-preview-fold { padding: 0; }
+.theme-preview-fold::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-top: 1px solid currentColor;
+  border-left: 1px solid currentColor;
+  transform: translateY(2px) rotate(45deg);
+}
+.theme-preview-fold[aria-expanded="false"]::before { transform: translateY(-2px) rotate(225deg); }
+
+/* Keep the approaching jet visible all the way to the top of the frame. */
+@media (min-width: 1024px) {
+  .theme-preview { left: 7.6vw; translate: none; }
+}
+@media (pointer: coarse) {
+  .theme-preview { --preview-height: 44px; }
+}
+@media (max-height: 460px) and (max-width: 480px) {
+  .theme-preview { --preview-height: clamp(28px, 9svh, 40px); top: 2px; }
+}
+@media (max-width: 490px) {
+  .theme-preview { --preview-padding: 7px; font-size: 12px; }
+}
+@media (max-width: 360px) {
+  .theme-preview { --preview-padding: 4px; }
+  .theme-preview-play span { display: none; }
+}
+@media (max-height: 640px) and (max-width: 490px) {
+  .theme-preview { top: max(env(safe-area-inset-top), 4px); }
+}
+
+/* Keep both variants in one place so that scrubbing and switching do not
+   pull attention from the disk. The fold button also works on its own. */
+.theme-preview.is-jets {
+  --preview-height: clamp(26px, 4.4svh, 34px);
+  --preview-padding: 0;
+  top: max(env(safe-area-inset-top), clamp(4px, 2svh - 9px, 20px));
+  left: max(env(safe-area-inset-left), clamp(10px, 50vw - 167px, 7.5vw));
+  translate: none;
+}
+.is-jets #theme-preview-options:not([hidden]) {
+  display: grid;
+  width: min(332px, 100vw - 22px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  grid-template-columns: 1fr 1fr 16% 16% var(--preview-height);
+}
+.is-jets .theme-preview-fold[aria-expanded="true"] { position: absolute; top: 0; right: 0; }
+.is-jets :is(.theme-preview-fold[aria-expanded="true"], .theme-preview-reverse) {
+  border-left: 1px solid var(--chapter-rule);
+}
+.is-jets b { font: 600 12px/1 Consolas, monospace; margin-right: 6px; }
+.is-jets [aria-pressed="true"] b { color: var(--red); }
+.theme-preview-timeline {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 21% 1fr 17%;
+  align-items: center;
+  border-top: 1px solid var(--chapter-rule);
+}
+.is-jets .theme-preview-play { border: 0; }
+.is-jets .theme-preview-play.is-playing::before {
+  box-sizing: border-box;
+  width: 8px;
+  height: 10px;
+  border-block: 0;
+  border-inline: 3px solid var(--red);
+}
+.theme-preview-percent {
+  font: 12px/1 Consolas, monospace;
+  color: var(--chapter-text);
+  text-align: right;
+  padding-right: 12px;
+}
+.theme-preview input[type="range"] {
+  appearance: none;
+  min-width: 0;
+  width: 100%;
+  height: var(--preview-height);
+  margin: 0;
+  padding: 0;
+  background: linear-gradient(to right, var(--red) var(--progress), var(--chapter-rule) var(--progress))
+    center / 100% 2px no-repeat;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.theme-preview input[type="range"]:focus-visible { outline: 1px solid var(--chapter-text); outline-offset: -3px; }
+.theme-preview input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 8px;
+  height: 12px;
+  background: var(--red);
+}
+.theme-preview input[type="range"]::-moz-range-thumb {
+  border: 0;
+  border-radius: 0;
+  width: 8px;
+  height: 12px;
+  background: var(--red);
+}
+@media (max-width: 360px) {
+  .is-jets .theme-preview-play span { display: inline; }
+}
+@media (max-height: 560px) {
+  .theme-preview.is-jets {
+    --preview-height: 32px;
+    left: max(env(safe-area-inset-left), clamp(10px, 50vw - 185px, 7.5vw));
+    font-size: 12px;
+  }
+  .is-jets #theme-preview-options:not([hidden]) {
+    width: min(368px, 100vw - 22px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    grid-template-columns: 32px 32px 40px 40px 1fr 32px;
+  }
+  .is-jets b { margin: 0; }
+  .is-jets button span { display: none; }
+  .theme-preview-timeline {
+    grid-column: 5;
+    grid-template-columns: 32px 1fr 40px;
+    border-top: 0;
+    border-left: 1px solid var(--chapter-rule);
+  }
+  .theme-preview-percent { padding-right: 6px; }
+}
+@media print {
+  .theme-preview { display: none; }
+}
+
+.hero-stage:is([data-transition="column"], [data-transition="eclipse"])::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -3;
+  pointer-events: none;
+  color-scheme: dark;
+  background: radial-gradient(ellipse at 70% 58%, light-dark(#c6d1da16, #14232e16), transparent 48%), var(--space);
+}
+
+/* Let the actual sky behind each glyph supply its contrast. Keep the two
+   red marks out of the blend group, even when the front bisects a mark. */
+.hero-stage[data-transition="jets"] .hero-heading {
+  z-index: auto;
+  mix-blend-mode: normal;
+}
+.hero-stage[data-transition="jets"] #hero-title { isolation: auto; }
+.hero-stage[data-transition="jets"] .title-first { z-index: 2; mix-blend-mode: difference; }
+.hero-stage[data-transition="jets"] :is(.title-second, .live-clock) {
+  /* Preserve parallax without a transformed parent isolating its children. */
+  position: relative;
+  z-index: auto;
+  will-change: auto;
+  transform: none;
+  left: var(--pointer-x, 0px);
+  top: var(--pointer-y, 0px);
+}
+.hero-stage[data-transition="jets"] :is(.jet-title-text, .live-clock > :not(.clock-dot)) {
+  display: inline-block;
+  position: relative;
+  z-index: 3;
+  mix-blend-mode: difference;
+}
+.hero-stage[data-transition="jets"] :is(.title-period, .clock-dot) {
+  --red: inherit;
+  z-index: 3;
+}

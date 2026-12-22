@@ -3,7 +3,12 @@
   const hero = document.querySelector('.hero');
   const titleLens = window.TitleLens ? new window.TitleLens(hero) : null;
   const stage = document.querySelector('#hero-stage') || hero;
-  const transitions = window.ThemeLens;
+  const transitions = window.ThemePreview ? {
+    get active() { return window.ThemePreview.target ? window.ThemePreview : window.ThemeLens; },
+    get current() { return this.active?.current; },
+    get target() { return this.active?.target; },
+    step() { this.active.step(); },
+  } : window.ThemeLens;
   let steppingTheme = false;
   const stars = document.querySelector('#starfield');
   const context = stars.getContext('2d');
@@ -143,7 +148,7 @@
       if (!pageActive || !visible || document.hidden) return;
       rendererStarted = true;
       try {
-        const renderer = new window.BlackHole(blackHoleCanvas, { style: blackHoleStyle, lens: Boolean(transitions) });
+        const renderer = new window.BlackHole(blackHoleCanvas, { style: blackHoleStyle, lens: Boolean(transitions), preview: Boolean(window.ThemePreview) });
         renderer.setDay?.(isDay() ? 1 : 0);
         blackHole = renderer;
         renderer.onRestore = () => {
@@ -265,6 +270,7 @@
     }
     titleLens?.resize();
     blackHole?.resize();
+    window.ThemePreview?.reframe();
     draw();
   }
 
@@ -421,7 +427,7 @@
   function drawParallax(time) {
     drawSky(time);
     const wave = transitions?.current;
-    if (wave || titleLens?.wave) titleLens?.update(wave);
+    if (wave || titleLens?.wave) titleLens?.update(wave?.kind === 'lens' ? wave : null);
     if (pointer.x !== layerX || pointer.y !== layerY) {
       layerX = pointer.x;
       layerY = pointer.y;
@@ -437,6 +443,7 @@
     drawTimer = 0;
     if (!pageActive || document.hidden) return false;
     if (shouldHoldScene()) { holdScene(); return false; }
+    if (window.ThemePreview?.paused && blackHole?.pollGpu?.() === false) return false;
     if (transitions?.target) {
       // Settling the lens dispatches site:theme synchronously. Let this
       // frame draw its new colors without recursively submitting a second.
@@ -446,7 +453,9 @@
     drawParallax(time);
     blackHole?.setIntro?.(introAmount);
     blackHole?.setPitch?.(catalogAmount * catalogPitch);
-    const submitted = blackHole?.render(time, pointer.x, -pointer.y, chapterProgress, entranceGlow, transitions?.current);
+    const wave = transitions?.current;
+    const catalogueCanvas = wave?.kind === 'jets' ? (driftEpoch === null ? stars : gpuStars) : null;
+    const submitted = blackHole?.render(time, pointer.x, -pointer.y, chapterProgress, entranceGlow, wave, catalogueCanvas);
     if (submitted === true) drawnFrames++;
     if (submitted === true && !sceneSettled) {
       firstFrameSubmitted = true;
@@ -471,7 +480,7 @@
   }
 
   function resumeSceneClock() {
-    if (activeSince === null) activeSince = performance.now();
+    if (activeSince === null && !window.ThemePreview?.paused) activeSince = performance.now();
   }
 
   function pauseSceneClock() {
@@ -503,6 +512,14 @@
     else busySince = null;
     if (shouldHoldScene()) { holdScene(); return; }
     const animated = blackHole?.ready && !blackHole.lost;
+    // A paused comparison keeps the sky, camera and disk on the same
+    // frame. Only submit a new image after a scrub or A/B change.
+    if (window.ThemePreview?.paused) {
+      pauseSceneClock();
+      if (gpuAvailable !== false && (window.ThemePreview.dirty || blackHole?.resizePending)) draw();
+      frame = requestAnimationFrame(tick);
+      return;
+    }
     if (animated) resumeSceneClock(); else pauseSceneClock();
     const delta = lastTime ? Math.min(timestamp - lastTime, 100) : 16;
     lastTime = timestamp;
@@ -511,7 +528,7 @@
     pointer.x += (pointer.targetX - pointer.x) * ease;
     pointer.y += (pointer.targetY - pointer.y) * ease;
     const settled = Math.abs(pointer.targetX - pointer.x) < 0.001 && Math.abs(pointer.targetY - pointer.y) < 0.001;
-    if (settled) {
+    if (settled && !window.ThemePreview?.target) {
       pointer.x = pointer.targetX;
       pointer.y = pointer.targetY;
     }
@@ -606,7 +623,10 @@
       // Under the catalog's tilt the hole has turned away: the switch's beam
       // starts at the toggle, as on pages without a black hole.
       if (!pageActive || catalogAmount > 0) return null;
-      const live = blackHole?.ready && !blackHole.lost ? blackHole.jetCamera?.() : null;
+      // The pointer may have advanced since the last GPU submission. Freeze
+      // the preview on the same pose that draw() will submit for frame one.
+      const live = blackHole?.ready && !blackHole.lost
+        ? blackHole.jetCamera?.(window.ThemePreview ? [pointer.x, -pointer.y] : undefined) : null;
       if (live) return live;
       // The static illustration turns and shrinks with the chapters as a
       // whole image, around its centre.
@@ -714,6 +734,7 @@
   });
 
   hero.addEventListener('pointermove', event => {
+    if (window.ThemePreview && event.target.closest?.('.theme-preview')) return;
     if (!pageActive || document.hidden || loading || paused || !finePointer.matches || event.pointerType === 'touch') return;
     const rect = hero.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
