@@ -156,7 +156,8 @@ function jetScene(bending, angle) {
     u_jet: vector(Number(bending), 16, 0.62, angle),
     u_wave: vector(Math.sin(angle), Math.cos(angle), 0),
   });
-  vm.runInContext(['straightOffset', 'jetLag', 'jetWall', 'jetChord', 'straightJet', 'jetFoot', 'traceLayers']
+  vm.runInContext(['jetOutlet', 'jetLimb', 'straightOffset', 'jetLag', 'jetWall', 'jetChord', 'straightJet',
+    'jetFoot', 'jetGlow', 'jetTransmission', 'traceLayers']
     .map(name => javaScript(shaderFunction(name, true))).join('\n'), jets);
   return jets;
 }
@@ -256,8 +257,9 @@ test('thin gas at the base fades in from the spine and swaps poles with the came
   });
   const near = gas(1, 0, 0.07);
   const far = gas(-1, 0, 0.07);
-  const foot = (hit, elevation) => jets.jetFoot(hit, elevation, jets.jetShadow, hit.jetPoint.x);
+  const foot = (hit, elevation) => jets.jetFoot(hit, elevation, jets.jetShadow);
   assert.equal(foot(gas(1, 0, 0), 0.15), 0);
+  assert.equal(foot(gas(-1, 0, 0), 0.15), 0);
   assert.equal(foot(gas(1, 0.62, 1), 0.15), 0);
   assert.equal(foot(near, 0), foot(far, 0));
   assert.equal(foot(near, 0.15), foot(far, -0.15));
@@ -268,20 +270,22 @@ test('thin gas at the base fades in from the spine and swaps poles with the came
   assert.equal(foot(gas(1, 0.62, 0), 0.15), 1, 'the final sweep leaves no unlit seam');
 });
 
-test('both nozzles fade at the visible limb without a flat cut or a second ring', () => {
+test('the approaching nozzle emerges inside the shadow with a rounded, continuous base', () => {
   for (const bending of [false, true]) {
     const j = jetScene(bending, 0);
     for (const [tilt, sign] of [[81, 1], [99, -1]]) {
       const emission = (b, offset = 0) => {
         const hit = poleRay(j, tilt, sign * Math.sqrt(b * b - offset * offset), 0, offset);
-        return hit.jetDepth > 0 ? j.jetFoot(hit, Math.cos(tilt * Math.PI / 180), b, offset) : 0;
+        return hit.jetDepth > 0 ? j.jetFoot(hit, Math.cos(tilt * Math.PI / 180), b) : 0;
       };
-      assert.equal(emission(2.15), 0, 'the old cutoff inside the shadow is hidden');
-      assert(emission(2.54) > emission(2.54, 0.52), 'the spine emerges before the shoulders');
+      assert.equal(emission(1.85), 0, 'the centre stays dark');
+      assert(emission(2.2) > 0.5, 'the near pole must not be pushed back onto the photon ring');
+      assert(emission(2.2) > emission(2.2, 0.5) + 0.4, 'the spine emerges before the shoulders');
       let last = 0, soft = 0;
-      for (let n = 0; n <= 60; n++) {
-        const current = emission(2.2 + n * 0.01);
+      for (let n = 0; n <= 90; n++) {
+        const current = emission(1.9 + n * 0.01);
         assert.ok(current >= last - 0.001, 'no dark ring across the stream');
+        assert.ok(current - last < 0.12, 'no abrupt cut through the base');
         if (current > 0.1 && current < 0.9) soft++;
         last = current;
       }
@@ -290,11 +294,95 @@ test('both nozzles fade at the visible limb without a flat cut or a second ring'
   }
 });
 
+test('the initial cylinder keeps broad shoulders inside the shadow at either approaching pole', () => {
+  for (const bending of [false, true]) {
+    const j = jetScene(bending, 0);
+    for (const pole of [-1, 1]) {
+      const tilt = 90 - pole * 9;
+      const elevation = Math.cos(tilt * Math.PI / 180);
+      // Cut across the beam perpendicular to its projected axis. Staying
+      // on a circle around the hole would also move us down the jet.
+      for (const [height, offset, minimum] of [[2.4, 0.42, 0.70], [2.5, 0.48, 0.55]]) {
+        const impact = Math.hypot(height, offset);
+        assert(impact < j.jetShadow);
+        for (const x of [-offset, offset]) {
+          const hit = poleRay(j, tilt, pole * height, 0, x);
+          assert(hit.jetDepth > 0);
+          assert(j.jetFoot(hit, elevation, impact) > minimum,
+            `pinched cylinder at height ${height}, offset ${x}, tilt ${tilt}, bending ${bending}`);
+        }
+      }
+    }
+  }
+});
+
+test('the near sheath does not step out at the photon ring on either side of the beam', () => {
+  for (const bending of [false, true]) for (const angle of [0, 0.4]) {
+    const j = jetScene(bending, angle);
+    if (bending) j.u_wave.z = Math.tan(0.34 * angle);
+    for (const x of [-0.72, -0.56, 0.56, 0.72]) {
+      // Follow a strand parallel to the projected axis through the rim.
+      // Include the glow just outside the solid wall, where depth < 0.
+      const rimY = Math.sqrt(j.jetShadow ** 2 - x ** 2);
+      const sample = y => {
+        const hit = poleRay(j, 81, y, 0, x);
+        return j.jetFoot(hit, Math.cos(81 * Math.PI / 180), Math.hypot(x, y));
+      };
+      let previous = sample(rimY - 0.12);
+      for (let i = -2; i <= 10; i++) {
+        const current = sample(rimY + 0.04 * i);
+        assert(Math.abs(current - previous) < 0.13, 'no abrupt widening above the silhouette');
+        previous = current;
+      }
+      assert(sample(4) > 0.94, 'the full width returns outside the launch region');
+    }
+  }
+});
+
+test('the translucent disk rim only dims jet glow that originates behind it', () => {
+  for (const bending of [false, true]) {
+    const j = jetScene(bending, 0);
+    const scale = 4.05 / radius;
+    for (const x of [-0.74, 0.74]) {
+      const rim = poleRay(j, 81, 5.22, 0, x);
+      const through = poleRay(j, 81, 5.22, 1, x);
+      assert(rim.alpha > 0 && rim.alpha < 1 && rim.jetDepth < 0);
+      assert(j.jetGlow(rim.jetDepth * scale) > 0.8);
+      assert.equal(j.jetTransmission(rim.jetDepth * scale, through.jetDepth * scale, rim.alpha), 1);
+    }
+    const front = poleRay(j, 81, -2.55);
+    const back = poleRay(j, 81, -2.55, 1);
+    assert(front.alpha > 0 && front.alpha < 1 && j.jetGlow(front.jetDepth * scale) === 0);
+    assert(j.jetGlow(back.jetDepth * scale) > 0);
+    const visible = j.jetTransmission(front.jetDepth * scale, back.jetDepth * scale, front.alpha);
+    assert(Math.abs(visible - (1 - front.alpha)) < 1e-6);
+  }
+});
+
+test('the visible base follows pitch through the edge-on view and across the photon ring', () => {
+  for (const bending of [false, true]) for (const angle of [0, 0.5]) {
+    const j = jetScene(bending, angle);
+    const sample = (tilt, b, x = 0, skip = 0) => {
+      const hit = poleRay(j, tilt, Math.sqrt(b * b - x * x), skip, x);
+      return hit.jetDepth > 0 ? j.jetFoot(hit, Math.cos(tilt * Math.PI / 180), b) : 0;
+    };
+    const b = angle ? 1.98 : 2.15;
+    assert(sample(77, b) > sample(81, b) && sample(81, b) > sample(85, b));
+    assert(sample(81, b) > sample(90, b) + 0.3, 'the pole moves inward as the disk tilts');
+    assert(sample(99, 2.4, 0, 1) < 0.05, 'the far pole stays behind the shadow');
+    assert(sample(99, j.jetShadow + 0.01, 0, 1) > 0.9, 'no gap beyond the far limb');
+    for (const tilt of [81, 85, 90, 99]) for (const offset of [0, 0.45]) {
+      const across = delta => sample(tilt, j.jetShadow + delta, offset, Number(tilt > 90));
+      assert(Math.abs(across(-0.001) - across(0.001)) < 0.04, 'no jump at the silhouette');
+    }
+  }
+});
+
 test('near and far jets swap at the equator, with the rear foot behind the disk', () => {
   for (const angle of [0, 0.45]) for (const bending of [false, true]) {
     const jets = jetScene(bending, angle);
     for (const [tilt, sign] of [[81, 1], [99, -1]]) {
-      const near = poleRay(jets, tilt, sign * (bending ? 2.15 : 2.56));
+      const near = poleRay(jets, tilt, sign * 2.15);
       const far = poleRay(jets, tilt, -sign * 2.15);
       assert.equal(near.material, 0, 'the near ray ends in the shadow');
       assert(near.jetDepth > 0 && near.jetPoint.y * sign > 0, 'it encounters the near plume before capture');
@@ -324,19 +412,16 @@ test('near and far jets swap at the equator, with the rear foot behind the disk'
 test('charge, launch and occlusion use the same two 3D outlets', () => {
   for (const bent of [false, true]) {
     const jets = jetScene(bent, 0);
-    jets.u_switch.y = 0.21;
-    jets.u_jet.y = 0.3;
     for (const [tilt, sign] of [[81, 1], [99, -1]]) {
-      const impact = sign * (bent ? 2.29 : jets.jetShadow);
+      jets.u_switch.y = 0.21;
+      jets.u_jet.y = 0.3;
+      const impact = sign * (bent ? 2.29 : 2.14);
       const near = poleRay(jets, tilt, impact);
       const far = poleRay(jets, tilt, -impact);
       assert(near.nozzleDistance2 < 0.01 && near.jetDepth < 0, 'charge sits inside the shadow before launch');
       assert(far.nozzleDistance2 > 1, 'the opaque foreground blocks the opposite outlet');
-    }
-    jets.u_switch.y = 0.36;
-    jets.u_jet.y = 16;
-    for (const [tilt, sign] of [[81, 1], [99, -1]]) {
-      const impact = sign * (bent ? 2.29 : jets.jetShadow);
+      jets.u_switch.y = 0.36;
+      jets.u_jet.y = 16;
       assert(poleRay(jets, tilt, impact).jetDepth > 0, 'the column emerges through the charged region');
     }
   }
