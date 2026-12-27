@@ -195,6 +195,7 @@
     clock.dateTime = now.toISOString();
     clockDate.textContent = `${parts.year}.${parts.month}.${parts.day}`;
     clockTime.textContent = `${parts.hour}:${parts.minute}:${parts.second}`;
+    clock.style.setProperty('--hero-second', now.getSeconds() / 60);
     clock.setAttribute('aria-label', `当前本地时间：${clockFormatter.format(now)}`);
     if (!document.hidden) clockTimer = setTimeout(updateClock, 1005 - now.getMilliseconds());
   }

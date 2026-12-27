@@ -83,6 +83,7 @@ function browser({ reduced = false, loading = false, deferInk = false, deferRead
   const fieldCanvas = eventTarget({ style: { visibility: 'hidden' } });
   const clockParts = [{ textContent: '' }, { textContent: '' }];
   const clock = {
+    style: { setProperty(name, value) { this[name] = value; } },
     querySelector: name => clockParts[name === '[data-clock-date]' ? 0 : 1],
     setAttribute() {},
     // Laid out inside the hero, which is the stage on this page.
@@ -182,7 +183,7 @@ function browser({ reduced = false, loading = false, deferInk = false, deferRead
   return {
     attempts, renders, layers, renderers, samples, polls, work, starColors, sphere, root: document.documentElement,
     fieldFrames, fieldCanvas, stars, get catalogue() { return catalogue; },
-    hero,
+    hero, clock,
     get scene() { return window.SiteBlackHole; },
     // Keyed by size and color, which no two points share, so one star can be
     // followed from one painting to the next.
@@ -247,6 +248,12 @@ function browser({ reduced = false, loading = false, deferInk = false, deferRead
 function phase(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-9, `expected orbital time ${expected}, got ${actual}`);
 }
+
+await test('the clock divider tracks the current minute without requiring a layout preview', () => {
+  const { clock } = browser({ reduced: true });
+  const seconds = new Date(clock.dateTime).getSeconds();
+  assert.equal(clock.style['--hero-second'], seconds / 60);
+});
 
 await test('GPU stars share the hero clock, including paused, hidden and reduced-motion frames', () => {
   const site = browser({ gpuStars: true, reduced: true, clockBox: { left: 60, top: 200, width: 240, height: 40 } });

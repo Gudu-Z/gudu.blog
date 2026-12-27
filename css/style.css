@@ -1,6 +1,13 @@
 @charset "UTF-8";
 
 @font-face {
+  font-family: "Gudu Hero Serif";
+  src: url("../assets/fonts/gudu-hero-serif.woff2?v=450") format("woff2");
+  font-weight: 450;
+  font-display: swap;
+}
+
+@font-face {
   font-family: "Barlow Condensed";
   src: url("../assets/fonts/barlow-condensed-black-latin.woff2") format("woff2");
   font-style: normal;
@@ -202,14 +209,53 @@ html[data-black-hole-style="ink"] .hero .clock-divider { background: light-dark(
 }
 [data-depth] { transform: translate3d(var(--pointer-x, 0px), var(--pointer-y, 0px), 0); will-change: transform; }
 .hero-composition { position: absolute; inset: 0; margin-inline: auto; }
-.hero-heading { position: absolute; left: 7.5%; top: 17%; z-index: 3; width: max-content; }
+.hero-heading { position: absolute; left: 7.5%; top: 21%; z-index: 3; width: max-content; }
 h1 { position: relative; isolation: isolate; margin: 0; font-size: clamp(86px, 8.8vw, 176px); letter-spacing: -0.065em; font-weight: 900; line-height: 1.1; }
+#hero-title { font-size: min(6.49vw, 11svh); font-weight: 450; }
 h1 > span { display: block; }
-.title-first { position: relative; z-index: 0; font-family: "Barlow Condensed", "Arial Narrow", sans-serif; font-size: 1.55em; line-height: 1; letter-spacing: 0.015em; text-transform: uppercase; opacity: 0.11; transform: translate3d(var(--pointer-x, 0px), calc(-0.065em + var(--pointer-y, 0px)), 0); }
-.title-suffix { letter-spacing: 0; text-transform: none; }
-.title-second { position: relative; z-index: 1; margin-top: -0.58em; font-size: 0.84em; letter-spacing: -0.03em; }
-.title-first-content, .title-second-content { display: block; }
-.title-period { display: inline-block; position: relative; top: 0.13em; color: var(--red); font-size: 0.85em; letter-spacing: 0; margin-left: 0.065em; transform-origin: 50% 85%; }
+.title-first {
+  position: relative;
+  font-size: clamp(16.9px, 0.225em, 30px);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.245em;
+  text-transform: uppercase;
+}
+.title-first-content { display: flex; align-items: baseline; white-space: nowrap; }
+.title-suffix { font-size: 0.84em; font-weight: 400; letter-spacing: 0.27em; opacity: 0.74; }
+.title-slash { margin-inline: 0.9em 1em; color: var(--red); letter-spacing: 0; }
+/* The scale fills the space between the wordmark and the cursor's right edge. */
+.title-first-content::after {
+  content: "";
+  flex: 1 0 13px;
+  align-self: center;
+  margin-left: 0.9em;
+  height: 13px;
+  --tick: color-mix(in srgb, currentColor 32%, transparent);
+  background:
+    linear-gradient(currentColor 0 0) right center / 13px 1px no-repeat,
+    linear-gradient(currentColor 0 0) right 6px center / 1px 100% no-repeat,
+    repeating-linear-gradient(to left, var(--tick) 0 1px, transparent 1px 12px) left center / calc(100% - 18px) 5px no-repeat,
+    linear-gradient(var(--tick) 0 0) left center / calc(100% - 13px) 1px no-repeat;
+  opacity: 0.68;
+}
+.title-second {
+  position: relative;
+  margin: 0.31em 0 0 -0.035em;
+  font-family: "Gudu Hero Serif", "Source Han Serif SC", "Songti SC", SimSun, serif;
+  letter-spacing: 0.075em;
+  line-height: 1.18;
+}
+.title-second-content { display: block; white-space: nowrap; }
+.title-period {
+  position: relative;
+  display: inline-block;
+  width: 0.13em;
+  height: 0.13em;
+  vertical-align: -0.05em;
+  background: var(--red);
+  transform-origin: 50% 85%;
+}
 
 /* Entrance lives on the inner text, independent of the outer parallax layers. */
 @keyframes title-first-enter {
@@ -308,19 +354,40 @@ h1 > span { display: block; }
   .scroll-cue { bottom: 38px; }
 }
 .live-clock {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 16px;
   min-height: 20px;
-  margin: 32px 0 0 7px;
+  margin: clamp(19px, 3.5svh, 44px) 0 0;
+  padding-top: clamp(12px, 2svh, 22px);
   color: light-dark(#3a4248, #a0a9b0);
-  font: 14px "Consolas", "SFMono-Regular", monospace;
+  font: clamp(12px, 0.94vw, 15px)/1.4 var(--chapter-mono);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 1.7px;
+  letter-spacing: 0.095em;
   white-space: nowrap;
 }
+.live-clock::before {
+  content: "";
+  position: absolute;
+  z-index: 3;
+  inset: 0 0 auto;
+  height: 7px;
+  background: linear-gradient(var(--chapter-rule) 0 0) left center / 100% 1px no-repeat,
+              repeating-linear-gradient(to left, currentColor 0 1px, transparent 1px 6px) right center / 13px 100% no-repeat;
+  opacity: 0.7;
+}
 .clock-dot { width: 4px; height: 4px; background: var(--red); margin-right: 2px; }
-.clock-divider { width: 25px; height: 1px; background: light-dark(#787b86, #656873); }
+/* The divider fills once per minute using the existing local clock. */
+.clock-divider { width: clamp(28px, 3.6vw, 64px); height: 1px; background: var(--chapter-rule); }
+.clock-divider::after {
+  content: "";
+  display: block;
+  height: 100%;
+  background: currentColor;
+  transform-origin: left;
+  transform: scaleX(var(--hero-second, 0));
+}
 .black-hole { --hole-size: clamp(1020px, 114vw, 1760px); position: absolute; width: var(--hole-size); aspect-ratio: 3 / 2; left: 64%; top: 63%; transform: translate(-50%, -50%); margin: 0; z-index: 1; pointer-events: none; }
 #black-hole-canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity 400ms ease; }
 .black-hole-fallback { display: block; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transition: opacity 400ms ease; }
@@ -346,6 +413,9 @@ html[data-black-hole-style="ink"] .black-hole-switch { left: 52%; top: 50.5%; he
     left: clamp(64%, calc(19% + var(--hero-height) * 0.72), 74%);
   }
 }
+@media (orientation: landscape) and (min-width: 1101px) and (max-aspect-ratio: 5/3) {
+  .hero-heading { left: 6.5%; }
+}
 @media (min-aspect-ratio: 16/10) and (min-width: 1101px) {
   .hero { --hero-height: clamp(660px, 100svh, 1400px); min-height: 660px; }
   /* Cap the composition at 16:9 using the hero's actual, clamped height.
@@ -355,21 +425,38 @@ html[data-black-hole-style="ink"] .black-hole-switch { left: 52%; top: 50.5%; he
   h1 { font-size: min(8.8vw, calc(var(--hero-height) * 0.148)); }
 }
 @media (max-width: 1100px) and (min-width: 701px) {
-  .hero-heading { left: 7.5%; top: 17%; }
   .black-hole { --hole-size: max(118vw, 1000px); top: 64%; }
 }
 @media (max-width: 700px) {
   .hero { min-height: 660px; height: 100svh; max-height: 1100px; }
   .space-grid { inset: 28px 7%; background: none; }
-  .hero-heading { top: clamp(72px, 11svh, 112px); left: 9%; }
   h1 { font-size: clamp(66px, 19.2vw, 114px); }
-  .title-first { font-size: 1.48em; }
-  .live-clock { margin-top: 24px; font-size: 12px; letter-spacing: 1px; gap: 12px; }
-  .clock-divider { width: 20px; }
   .black-hole { --hole-size: clamp(840px, 215vw, 1200px); left: 50%; top: 66%; }
+}
+@media (max-width: 700px), (orientation: landscape) and (max-width: 1100px) {
+  .live-clock { font-size: 12px; letter-spacing: 1px; gap: 12px; }
 }
 @media (max-width: 380px) {
   .live-clock { gap: 10px; font-size: 11px; }
+}
+/* Short landscape tablets and phones keep the title alongside the disk. */
+@media (orientation: landscape) and (max-width: 1100px) {
+  .live-clock { margin-top: min(4svh, 30px); }
+}
+@media (orientation: landscape) and (max-height: 560px) {
+  .title-first { font-size: clamp(12px, 2.45vw, 16.9px); }
+  .live-clock { font-size: 11px; gap: 8px; letter-spacing: 0.4px; }
+  .clock-divider { width: 18px; }
+}
+/* Keep the clock clear of the disk on tall screens. */
+@media (orientation: portrait), (max-width: 480px) {
+  .hero-heading { top: max(9%, 52px); left: 9%; }
+  #hero-title { font-size: min(15.07vw, 7.85svh); }
+  .title-first { font-size: clamp(14px, 4.34vw, max(16.9px, 0.225em)); }
+  .live-clock { margin-top: min(3svh, 28px); }
+}
+@media (orientation: portrait) {
+  .hero-stage:has(.theme-preview.is-jets) .hero-heading { top: max(9%, clamp(72px, 11svh, 99px)); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; }
