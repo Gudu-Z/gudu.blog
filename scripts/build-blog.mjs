@@ -133,7 +133,7 @@ function documentHead({ title, description, canonical, prefix, noindex = false, 
     <script src="${prefix}js/page-lens.js?v=20261216-glass" defer></script>
     <link rel="stylesheet" href="${prefix}css/page-lens.css?v=20261216-glass" />
     <link rel="stylesheet" href="${prefix}css/style.css?v=20261118-beam" />
-    <link rel="stylesheet" href="${prefix}css/blog.css?v=20261129-no-filters" />`.replace(/[ \t]+$/gm, '');
+    <link rel="stylesheet" href="${prefix}css/blog.css?v=20261229-perf" />`.replace(/[ \t]+$/gm, '');
 }
 
 function renderArticle(post, index, posts, commentsConfig) {
@@ -210,9 +210,9 @@ ${generated}
     ${articleFontHead(fonts, '../')}
 ${structuredData}
     <script src="../js/particle-sky.js?v=20261122-lift" defer></script>
-    <script src="../js/article-parallax.js?v=20261128-index" defer></script>
-    <script src="../js/article-sky.js?v=20261122-depth" defer></script>
-    <script src="../js/article.js?v=20261128-index" defer></script>${post.hasScenes ? '\n    <link rel="stylesheet" href="../css/mc-article.css?v=20261122-depth" />\n    <script type="module" src="../js/mc-article.mjs"></script>' : ''}
+    <script src="../js/article-parallax.js?v=20261229-perf" defer></script>
+    <script src="../js/article-sky.js?v=20261229-perf" defer></script>
+    <script src="../js/article.js?v=20261229-perf" defer></script>${post.hasScenes ? '\n    <link rel="stylesheet" href="../css/mc-article.css?v=20261122-depth" />\n    <script type="module" src="../js/mc-article.mjs"></script>' : ''}
     ${comments.head}
   </head>
   <body class="article-page${contents ? ' has-toc' : ''}">

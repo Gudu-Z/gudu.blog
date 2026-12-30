@@ -963,6 +963,30 @@ await test('chapter frames reuse the hero passes and never mipmap or refilter th
   }
 });
 
+await test('reuse the filtered atlas only for short, quiet intervals at a fixed camera', async () => {
+  for (const webgl2 of [false, true]) {
+    const site = await browser({ webgl2 });
+    const { renderer } = site;
+    const capture = (time, x = 0) => {
+      if (webgl2 && renderer.gpuSync) site.complete();
+      const start = site.calls.length;
+      assert.equal(renderer.render(time, x, 0), true);
+      const calls = site.calls.slice(start);
+      assert.ok(calls.some(c => c.name === 'draw'), 'the disk keeps animating');
+      return calls.filter(c => c.name === 'particleDraw').length;
+    };
+    assert.equal(capture(12), 1);
+    assert.equal(capture(12.033), 0);
+    assert.equal(capture(12.066), 1);
+    assert.equal(capture(12.076, 0.5), 1);
+    renderer.setPitch(0.1);
+    assert.equal(capture(12.086, 0.5), 1);
+    assert.equal(capture(12.096, 0.5), 0);
+    assert.equal(capture(12, 0.5), 1, 'a clock rewind invalidates the atlas');
+    renderer.dispose();
+  }
+});
+
 await test('entrance light is a clamped composite-only input that resets by default and keeps the frame budget', async () => {
   for (const webgl2 of [false, true]) {
     const site = await browser({ webgl2 });

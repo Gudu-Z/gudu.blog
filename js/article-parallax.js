@@ -8,34 +8,35 @@
  * pointers and reduced motion leave the page still. The depth while
  * scrolling is css/blog.css.
  *
- * The eased pointer is written as --pointer-x and --pointer-y on the root
- * (right and up positive, −1 to 1), and css/blog.css turns them into each
- * layer's travel. As the page goes, the pointer is saved, and the next
- * article restores it in its head before it first paints
- * (scripts/build-blog.mjs), so a new article opens where the last one stood
- * instead of jumping home and sliding back on the first move.
+ * The head restores the saved pointer before first paint (scripts/build-blog.mjs).
+ * After that, translate just the moving layers. Changing an inherited property
+ * on the root every frame would invalidate styles throughout a long article.
  */
 (() => {
   'use strict';
 
   const fine = window.matchMedia('(hover: hover) and (pointer: fine)');
   const still = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const root = document.documentElement;
   const live = () => fine.matches && !still.matches;
   const start = live() ? window.ArticlePointerStart : null;
   const pointer = window.ArticlePointer = { x: start?.x ?? 0, y: start?.y ?? 0 };
   const saveKey = 'gudu:article-pointer';
+  // Match the first-paint travel in css/blog.css. The two sidebars already
+  // travel with the shell and need only the difference to the header.
+  const layers = [
+    [document.querySelectorAll('.article-shell'), 6, -3.75],
+    [document.querySelectorAll('.site-header, .reading-progress'), 8, -5],
+    [document.querySelectorAll('.article-toc, .article-index'), 2, -1.25],
+  ];
 
   let toX = pointer.x, toY = pointer.y, at = 0, frame = 0;
   const typing = () => document.activeElement?.matches?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
 
   function place() {
-    if (pointer.x !== 0 || pointer.y !== 0) {
-      root.style.setProperty('--pointer-x', pointer.x.toFixed(4));
-      root.style.setProperty('--pointer-y', pointer.y.toFixed(4));
-    } else {
-      root.style.removeProperty('--pointer-x');
-      root.style.removeProperty('--pointer-y');
+    for (const [nodes, x, y] of layers) {
+      const translate = `${(pointer.x * x).toFixed(4)}px ${(pointer.y * y).toFixed(4)}px`;
+      // Keep an explicit zero on reset, even when the head restored a nonzero pointer.
+      for (const node of nodes) node.style.translate = translate;
     }
   }
 
@@ -72,7 +73,8 @@
   // The mouse stays where it was when a link opens the next article.
   window.addEventListener('pagehide', () => {
     if (!live()) return;
-    try { sessionStorage.setItem(saveKey, JSON.stringify({ x: toX, y: toY, at: Date.now() })); } catch {}
+    // A link may open halfway through the easing. Restore the last painted position.
+    try { sessionStorage.setItem(saveKey, JSON.stringify({ x: pointer.x, y: pointer.y, at: Date.now() })); } catch {}
   });
 
   // Reduced motion or a coarse pointer puts everything home at once.

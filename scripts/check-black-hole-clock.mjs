@@ -83,6 +83,7 @@ function browser({ reduced = false, loading = false, deferInk = false, deferRead
   const fieldCanvas = eventTarget({ style: { visibility: 'hidden' } });
   const clockParts = [{ textContent: '' }, { textContent: '' }];
   const clock = {
+    style: { setProperty(name, value) { this[name] = value; } },
     querySelector: name => clockParts[name === '[data-clock-date]' ? 0 : 1],
     setAttribute() {},
     // Laid out inside the hero, which is the stage on this page.
@@ -182,7 +183,7 @@ function browser({ reduced = false, loading = false, deferInk = false, deferRead
   return {
     attempts, renders, layers, renderers, samples, polls, work, starColors, sphere, root: document.documentElement,
     fieldFrames, fieldCanvas, stars, get catalogue() { return catalogue; },
-    hero,
+    hero, clock,
     get scene() { return window.SiteBlackHole; },
     // Keyed by size and color, which no two points share, so one star can be
     // followed from one painting to the next.
@@ -247,6 +248,12 @@ function browser({ reduced = false, loading = false, deferInk = false, deferRead
 function phase(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-9, `expected orbital time ${expected}, got ${actual}`);
 }
+
+await test('the clock divider tracks the current minute without requiring a layout preview', () => {
+  const { clock } = browser({ reduced: true });
+  const seconds = new Date(clock.dateTime).getSeconds();
+  assert.equal(clock.style['--hero-second'], seconds / 60);
+});
 
 await test('GPU stars share the hero clock, including paused, hidden and reduced-motion frames', () => {
   const site = browser({ gpuStars: true, reduced: true, clockBox: { left: 60, top: 200, width: 240, height: 40 } });
@@ -456,6 +463,22 @@ await test('the hero\'s scroll cue leaves at the first scroll, not at a restored
   assert.equal(site.hero.classList.contains('is-scrolled'), true, 'coming back to the hero does not bring it back');
 });
 
+await test('idle star drift shares the disk cadence while pointer motion remains responsive', () => {
+  const site = browser({ gpuStars: true });
+  site.renderer.frameInterval = 1000 / 30;
+  const start = site.fieldFrames.length;
+  for (let i = 1; i <= 120; i++) site.frame(i * 1000 / 120);
+  assert.equal(site.fieldFrames.length - start, 30);
+  phase(site.fieldFrames.at(-1).time, 1);
+  site.renderer.busy = true;
+  site.frame(1040);
+  assert.equal(site.fieldFrames.length - start, 30);
+  site.move(1050, 100, 60);
+  site.frame(1060);
+  assert.notEqual(site.fieldFrames.at(-1).pointerX, 0);
+  phase(site.fieldFrames.at(-1).time, 1.06);
+});
+
 await test('quality-driven cadence changes reduce draws without changing orbital phase', () => {
   const site = browser();
   for (let index = 1; index <= 72; index++) {
@@ -467,6 +490,19 @@ await test('quality-driven cadence changes reduce draws without changing orbital
   for (const render of site.renders) phase(render.time, 12 + render.at / 1000);
   phase(site.last.time, 13.2);
   assert.equal(site.pendingFrames, 1, 'the animation loop remains active at every cadence');
+});
+
+await test('the distant background leaves room for the panels and restores full cadence on return', () => {
+  const site = browser({ gpuStars: true });
+  site.page(0, 'site:chapter', { detail: { progress: 1 } });
+  const from = site.renders.length;
+  for (let i = 1; i <= 60; i++) site.frame(i * 1000 / 60);
+  assert.equal(site.renders.length - from, 20);
+  const home = site.renders.length;
+  site.page(1000, 'site:chapter', { detail: { progress: 0 } });
+  for (let i = 61; i <= 120; i++) site.frame(i * 1000 / 60);
+  assert.equal(site.renders.length - home, 30);
+  phase(site.last.time, 14);
 });
 
 await test('a busy GPU defers a due frame until the first free display tick without wasting a cadence slot', () => {

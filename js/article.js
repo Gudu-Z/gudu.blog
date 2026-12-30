@@ -12,6 +12,10 @@
   let scheduled = false;
   let cursor = null;
   let readout = null;
+  let stations = null;
+  let activeHeading;
+  let lastRatio;
+  let lastCursor;
 
   // The contents rail: an orange cursor between the section stations, and a
   // readout of how much has been read. The page brings both, so they show
@@ -86,25 +90,46 @@
   // a heading, its foot for the end of reading. Knots pair a place of the
   // reading line in the document with a height on the rail; between two of
   // them the cursor moves in proportion to the text read.
-  function stationOffset(index) {
-    const item = links[index].parentElement;
-    return item.offsetTop + (parseFloat(getComputedStyle(item, '::before').top) || 0);
+  // The rail's ticks only move on reflow. Cache their offsets (including the
+  // marker inside each item), skipping them altogether in the folded layout.
+  function railStations() {
+    if (stations) return stations;
+    if (!cursor?.offsetParent) {
+      stations = [];
+      return stations;
+    }
+    stations = links.map(link => {
+      const item = link.parentElement;
+      return item.offsetTop + (parseFloat(getComputedStyle(item, '::before').top) || 0);
+    });
+    stations.push(nav.clientHeight);
+    return stations;
   }
 
-  function railKnots() {
+  // Headings have scroll-driven transforms. Sample their actual positions once
+  // per update, before writing styles, for both the active link and the rail.
+  function measureReading() {
     const scroll = window.scrollY;
+    const viewport = window.innerHeight;
+    const last = document.documentElement.scrollHeight - viewport;
     const bounds = article.getBoundingClientRect();
+    const tops = headings.map(heading => heading.getBoundingClientRect().top + scroll);
+    return { scroll, viewport, last, bounds, tops };
+  }
+
+  function railKnots({ scroll, viewport, bounds, tops }) {
+    const offsets = railStations();
     const knots = [[bounds.top + scroll, 0]];
-    for (const [index, heading] of headings.entries()) knots.push([heading.getBoundingClientRect().top + scroll, stationOffset(index)]);
-    knots.push([bounds.bottom + scroll - window.innerHeight + readingLine, nav.clientHeight]);
+    for (let i = 0; i < tops.length; i++) knots.push([tops[i], offsets[i]]);
+    knots.push([bounds.bottom + scroll - viewport + readingLine, offsets[tops.length]]);
     for (let i = 1; i < knots.length; i++) knots[i][0] = Math.max(knots[i][0], knots[i - 1][0]);
     return knots;
   }
 
-  function railOffset(atEnd) {
-    const knots = railKnots();
+  function railOffset(view, atEnd) {
+    const knots = railKnots(view);
     if (atEnd) return knots[knots.length - 1][1];
-    const line = window.scrollY + readingLine;
+    const line = view.scroll + readingLine;
     if (line < knots[0][0]) return 0;
     for (let i = 0; i < knots.length - 1; i++) {
       const [from, a] = knots[i];
@@ -115,9 +140,10 @@
   }
 
   // The inverse: the scroll that brings the reading line to a rail height.
-  function scrollForRail(height) {
-    const knots = railKnots();
-    const last = document.documentElement.scrollHeight - window.innerHeight;
+  function scrollForRail(height, view = measureReading()) {
+    if (!railStations().length) return view.scroll;
+    const knots = railKnots(view);
+    const last = view.last;
     const y = Math.min(Math.max(height, 0), knots[knots.length - 1][1]);
     for (let i = 0; i < knots.length - 1; i++) {
       const [from, a] = knots[i];
@@ -131,11 +157,10 @@
   }
 
   // The share of the article read at a scroll, as the readout counts it.
-  function shareAt(scroll) {
-    const bounds = article.getBoundingClientRect();
-    const top = bounds.top + window.scrollY - scroll;
-    const available = bounds.height - window.innerHeight + 120;
-    return available > 0 ? Math.min(1, Math.max(0, (120 - top) / available)) : 1;
+  function shareAt(view, scroll) {
+    const top = view.bounds.top + view.scroll - scroll;
+    const available = view.bounds.height - view.viewport + 120;
+    return available > 0 ? Math.min(1, Math.max(0, (120 - top) / available)) : (top + view.bounds.height <= view.viewport ? 1 : 0);
   }
 
   // The rail as an instrument. Near the pointer the fine ticks swell and
@@ -172,11 +197,19 @@
       ticks.replaceChildren(...marks);
     }
     lay();
-    if ('ResizeObserver' in window) new ResizeObserver(lay).observe(nav);
+    if ('ResizeObserver' in window) new ResizeObserver(() => {
+      lay();
+      layoutChanged();
+    }).observe(nav);
 
     let pointer = null, frame = 0, press = null;
     function draw() {
       frame = 0;
+      let percent;
+      if (pointer !== null && railStations().length) {
+        const view = measureReading();
+        percent = `${Math.round(shareAt(view, scrollForRail(pointer, view)) * 100)}%`;
+      }
       for (const [i, mark] of marks.entries()) {
         const zoom = pointer === null ? 0 : Math.exp(-(((i * STEP - pointer) / 18) ** 2));
         const value = zoom < 0.02 ? '' : zoom.toFixed(2);
@@ -184,10 +217,10 @@
         if (value) mark.style.setProperty('--zoom', value);
         else mark.style.removeProperty('--zoom');
       }
-      band.classList.toggle('is-probing', pointer !== null);
-      if (pointer === null) return;
+      band.classList.toggle('is-probing', Boolean(percent));
+      if (!percent) return;
       probe.style.setProperty('--probe-y', `${pointer.toFixed(1)}px`);
-      label.textContent = `${Math.round(shareAt(scrollForRail(pointer)) * 100)}%`;
+      if (label.textContent !== percent) label.textContent = percent;
     }
     const redraw = () => { if (!frame) frame = requestAnimationFrame(draw); };
     const heightAt = event => Math.min(Math.max(event.clientY - nav.getBoundingClientRect().top, 0), nav.clientHeight);
@@ -199,8 +232,9 @@
       if (!press) return;
       if (!press.dragging && Math.abs(event.clientY - press.y) < 3) return;
       press.dragging = true;
+      const top = scrollForRail(pointer);
       band.classList.add('is-scrubbing');
-      window.scrollTo({ top: scrollForRail(pointer), behavior: 'instant' });
+      window.scrollTo({ top, behavior: 'instant' });
     });
     band.addEventListener('pointerleave', () => {
       if (press) return;
@@ -229,10 +263,12 @@
 
     const minor = index => links[index].parentElement.classList.contains('toc-subheading');
     function light(index) {
+      const offsets = railStations();
+      if (!offsets.length) return;
       let next = index + 1;
       while (next < links.length && !minor(index) && minor(next)) next++;
-      const top = stationOffset(index);
-      const end = next < links.length ? stationOffset(next) : nav.clientHeight;
+      const top = offsets[index];
+      const end = offsets[next];
       span.style.setProperty('--span-top', `${top.toFixed(1)}px`);
       span.style.setProperty('--span-height', `${Math.max(0, end - top).toFixed(1)}px`);
       band.classList.add('is-spanning');
@@ -249,26 +285,31 @@
   function updateReadingState() {
     scheduled = false;
     if (!article) return;
-    const bounds = article.getBoundingClientRect();
-    const viewport = window.innerHeight;
-    const available = bounds.height - viewport + 120;
-    const ratio = available > 0 ? Math.min(1, Math.max(0, (120 - bounds.top) / available)) : (bounds.bottom <= viewport ? 1 : 0);
-    if (progress) progress.style.width = `${ratio * 100}%`;
-    const atEnd = window.scrollY + viewport >= document.documentElement.scrollHeight - 2;
+    const view = measureReading();
+    const ratio = shareAt(view, view.scroll);
+    const atEnd = view.scroll >= view.last - 2;
+    const cursorY = railStations().length ? `${railOffset(view, atEnd).toFixed(1)}px` : null;
     let current = headings[0];
-    for (const heading of headings) {
-      if (heading.getBoundingClientRect().top <= readingLine) current = heading;
+    for (let i = 0; i < headings.length; i++) {
+      if (view.tops[i] <= view.scroll + readingLine) current = headings[i];
     }
     if (headings.length && atEnd) current = headings[headings.length - 1];
-    for (const [index, link] of links.entries()) {
-      const selected = current && headingIds[index] === current.id;
-      link.classList.toggle('is-active', Boolean(selected));
-      if (selected) link.setAttribute('aria-current', 'location');
-      else link.removeAttribute('aria-current');
+    if (current !== activeHeading) {
+      activeHeading = current;
+      for (const [index, link] of links.entries()) {
+        const selected = headingIds[index] === current.id;
+        link.classList.toggle('is-active', selected);
+        if (selected) link.setAttribute('aria-current', 'location');
+        else link.removeAttribute('aria-current');
+      }
     }
-    // A folded row hides the rail, so it needs no layout reads.
-    if (cursor?.offsetParent) {
-      cursor.style.setProperty('--toc-y', `${railOffset(atEnd).toFixed(1)}px`);
+    if (progress && ratio !== lastRatio) {
+      progress.style.transform = `scaleX(${ratio})`;
+      lastRatio = ratio;
+    }
+    if (cursorY !== null) {
+      if (cursorY !== lastCursor) cursor.style.setProperty('--toc-y', cursorY);
+      lastCursor = cursorY;
       const percent = `${Math.round(ratio * 100)}%`;
       if (readout.textContent !== percent) readout.textContent = percent;
     }
@@ -280,13 +321,19 @@
     window.requestAnimationFrame(updateReadingState);
   }
 
+  function layoutChanged() {
+    stations = null;
+    scheduleUpdate();
+  }
+
   if (article) {
     const track = document.querySelector('.reading-progress');
     if (track) track.hidden = false;
     window.addEventListener('scroll', scheduleUpdate, { passive: true });
-    window.addEventListener('resize', scheduleUpdate, { passive: true });
-    window.addEventListener('load', scheduleUpdate, { once: true });
-    if (document.fonts?.ready) document.fonts.ready.then(scheduleUpdate);
+    window.addEventListener('resize', layoutChanged, { passive: true });
+    window.addEventListener('load', layoutChanged, { once: true });
+    if (document.fonts?.ready) document.fonts.ready.then(layoutChanged);
+    document.fonts?.addEventListener('loadingdone', layoutChanged);
     // Figures that load later (a replay, an image) move the headings below them.
     if ('ResizeObserver' in window) new ResizeObserver(scheduleUpdate).observe(article);
     updateReadingState();

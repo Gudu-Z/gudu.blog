@@ -39,18 +39,20 @@
     #define PI 3.14159265359
     void main() {
       vec2 screen = (v_uv - 0.5) * vec2(u_resolution.x / u_resolution.y, 1.0) * 2.0;
-      vec3 d = normalize(vec3(screen, -4.05));
-      float horizontal = max(dot(d.xz, d.xz), 0.0001);
-      float phi = atan(d.x, -d.z);
-      float s = sin(phi * 0.5), c = cos(phi * 0.5);
-      vec2 uv = vec2(atan(8.0 * s, c), atan(4.0 * d.y, sqrt(horizontal))) / PI + 0.5;
+      // tan(phi/2) = x / (length(xz) + focal). The ray length cancels
+      // in both angles, so this fixed camera needs no sin/cos round trip.
+      float horizontal = length(vec2(screen.x, 4.05));
+      vec2 uv = atan(vec2(8.0 * screen.x, 4.0 * screen.y),
+                     vec2(horizontal + 4.05, horizontal)) / PI + 0.5;
       uv = u_starInset + uv * (1.0 - 2.0 * u_starInset);
       vec3 radiance = 1.0 - exp(-texture2D(u_starSky, uv).rgb * 1.25);
       float peak = max(radiance.r, max(radiance.g, radiance.b));
       // A light star over the night ground shows by roughly its peak squared,
       // a dark one over the day ground by its peak alone, so faint stars would
       // crowd the day sky; a steeper day curve keeps the two skies alike.
-      gl_FragColor = vec4(mix(radiance, peak - radiance, u_day), mix(peak, pow(peak, 1.6), u_day) * u_gain);
+      gl_FragColor = u_day > 0.5
+        ? vec4(peak - radiance, pow(peak, 1.6) * u_gain)
+        : vec4(radiance, peak);
     }
   `;
 
@@ -108,6 +110,9 @@
   // The hero's clock starts at 12 and counts active seconds only.
   let elapsed = 12, activeSince = null, frame = 0, atlas = 0, lost = false;
   let cssWidth = 0, cssHeight = 0;
+  let chartTime = -1, chartX = 0, chartY = 0, chartScroll = 0;
+  let scroll = 0, dirty = true, lastDraw = 0, fence = null;
+  let fenced = typeof gl.fenceSync === 'function';
   const clock = () => elapsed + (activeSince === null ? 0 : (performance.now() - activeSince) / 1000);
 
   function fail() {
@@ -122,10 +127,8 @@
     // The hero's pixel budget: high-DPI detail without an unbounded cost.
     const scale = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(3700000 / (cssWidth * cssHeight)));
     const width = Math.max(2, Math.round(cssWidth * scale)), height = Math.max(2, Math.round(cssHeight * scale));
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
     // As on the hero, narrow screens chart the sky at half the resolution.
     const wanted = width <= 900 ? 1024 : 2048;
     if (atlas !== wanted) {
@@ -134,6 +137,7 @@
         gl.deleteTexture(sky.target.texture);
         gl.deleteFramebuffer(sky.target.buffer);
         if (sky.buffer) gl.deleteBuffer(sky.buffer);
+        owner.resources.length = 0;
       }
       try {
         sky.initialize();
@@ -142,32 +146,34 @@
         return false;
       }
       atlas = wanted;
+      chartTime = -1;
     }
     return true;
   }
 
-  // Scrolling lowers the observer by descent() units, and a star at depth z
+  // Scrolling lowers the observer by descent units, and a star at depth z
   // then rises by FOCAL * (height / 2) * descent / z pixels: the nearest shown
   // (NEAR_DEPTH away) at NEAR_SHARE of the scroll, farther ones in proportion
   // to their nearness, the farthest barely at all.
   const NEAR_SHARE = 0.2, NEAR_DEPTH = 140, FOCAL = 4.05;
-  const descent = () => window.scrollY * NEAR_SHARE * 2 * NEAR_DEPTH / (FOCAL * cssHeight);
   // The page's eased mouse (js/article-parallax.js) moves the observer as on
   // the hero, so near stars shift against it and far ones stay.
   const home = { x: 0, y: 0 };
 
-  function draw() {
-    if (lost || !resize()) return;
-    // Under reduced motion the sky holds the opening view.
-    if (still.matches) sky.render(clock(), 0, 0);
-    else {
-      const pointer = window.ArticlePointer || home;
-      sky.render(clock(), pointer.x, pointer.y, -descent());
+  function draw(pointer, offset, moving) {
+    const time = clock();
+    // A still sky can reuse its atlas and mipmaps across palette changes.
+    if (time !== chartTime || moving) {
+      const descent = offset * NEAR_SHARE * 2 * NEAR_DEPTH / (FOCAL * cssHeight);
+      sky.render(time, pointer.x, pointer.y, -descent);
+      chartTime = time;
+      chartX = pointer.x;
+      chartY = pointer.y;
+      chartScroll = offset;
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    // Blending is off, so the full-screen triangle replaces every RGBA pixel.
     gl.useProgram(screen.value);
     gl.bindBuffer(gl.ARRAY_BUFFER, triangle);
     gl.enableVertexAttribArray(screen.position);
@@ -184,18 +190,54 @@
     gl.uniform1f(screen.uniforms.u_gain, day ? 0.4 : 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.disableVertexAttribArray(screen.position);
+    if (fenced) {
+      fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!fence) fenced = false;
+    }
   }
 
-  function tick() {
+  // Never queue a second chart behind a busy GPU, or wait on the UI thread.
+  function ready() {
+    if (!fence) return true;
+    const status = gl.clientWaitSync(fence, 0, 0);
+    if (status === gl.TIMEOUT_EXPIRED) return false;
+    gl.deleteSync(fence);
+    fence = null;
+    if (status === gl.WAIT_FAILED) fenced = false;
+    return true;
+  }
+
+  function tick(now) {
     frame = 0;
-    draw();
-    if (activeSince !== null) frame = requestAnimationFrame(tick);
+    if (lost || document.hidden) return;
+    const pointer = activeSince === null ? home : window.ArticlePointer || home;
+    const offset = activeSince === null ? 0 : scroll;
+    const moving = pointer.x !== chartX || pointer.y !== chartY || offset !== chartScroll;
+    // Orbit is slow enough for 20 fps. Only camera travel needs display-rate
+    // updates, capped at 30 on WebGL 1 where the queue cannot be inspected.
+    const step = 1000 / (moving ? (fenced ? 60 : 30) : 20);
+    const delta = now - lastDraw;
+    if ((dirty || delta >= step - 0.5) && ready()) {
+      if (!resize()) return;
+      draw(pointer, offset, moving);
+      // Preserve fractional frame intervals on high-refresh displays, but
+      // never try to catch up after a pause. Orbit time is independent.
+      lastDraw = dirty || delta >= step * 2 - 0.5 ? now : lastDraw + step;
+      dirty = false;
+    }
+    if (activeSince !== null || dirty) frame = requestAnimationFrame(tick);
+  }
+
+  function repaint() {
+    dirty = true;
+    if (!lost && !document.hidden && !frame) frame = requestAnimationFrame(tick);
   }
 
   function start() {
-    if (lost || document.hidden || still.matches || activeSince !== null) return;
-    activeSince = performance.now();
-    frame = requestAnimationFrame(tick);
+    if (lost || document.hidden) return;
+    scroll = window.scrollY;
+    if (!still.matches && activeSince === null) activeSince = performance.now();
+    repaint();
   }
 
   function stop() {
@@ -207,17 +249,15 @@
     frame = 0;
   }
 
-  // A still frame repaints when something other than time changes it.
-  function repaint() {
-    if (activeSince === null) draw();
-  }
-
   document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
   still.addEventListener('change', () => {
-    if (still.matches) { stop(); draw(); } else start();
+    stop();
+    start();
   });
+  window.addEventListener('scroll', () => { scroll = window.scrollY; }, { passive: true });
   window.addEventListener('site:theme', repaint);
   new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width === cssWidth && entry.contentRect.height === cssHeight) return;
     cssWidth = entry.contentRect.width;
     cssHeight = entry.contentRect.height;
     repaint();
@@ -229,6 +269,5 @@
   const box = canvas.getBoundingClientRect();
   cssWidth = box.width;
   cssHeight = box.height;
-  draw();
   start();
 })();

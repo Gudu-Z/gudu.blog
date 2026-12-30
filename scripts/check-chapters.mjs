@@ -318,6 +318,10 @@ function browser({ reduced = false, finePointer = true, url = 'https://gudu.blog
     journal.append(headingLayout);
     Object.assign(journalPanels, { sidebar, stacked, headingLayout, heading, intro, nestedHeading });
   }
+  for (const panel of [...panels, journalPanels.sidebar, journalPanels.stacked].filter(Boolean)) {
+    panel.append(new Element('span', { classes: ['chapter-panel-light'] }));
+    panel.append(new Element('span', { classes: ['eyebrow'] }));
+  }
   const chapterTitles = ['关于', '分类', '最新文章', '归档'];
   const chapterSubtitles = ['ABOUT ME', 'CATEGORIES', 'LATEST ARTICLES', 'ARCHIVE'];
   const navLinks = chapters.slice(1).map((chapter, index) => {
@@ -850,6 +854,7 @@ function calibrationCount(site, node) {
 
 function depthState(node) {
   const unit = revealUnit(node);
+  const light = unit.querySelector('.chapter-panel-light');
   // CSS treats signed zero identically; keep missing/invalid values as NaN.
   const value = name => 0 + parseFloat(unit.style.getPropertyValue(name));
   return {
@@ -857,8 +862,8 @@ function depthState(node) {
     z: value('--chapter-depth-z'),
     shift: value('--chapter-depth-x'),
     span: value('--chapter-depth-span'),
-    left: value('--chapter-light-left'),
-    right: value('--chapter-light-right'),
+    left: 0 + parseFloat(light?.style.getPropertyValue('--chapter-light-left')),
+    right: 0 + parseFloat(light?.style.getPropertyValue('--chapter-light-right')),
   };
 }
 
@@ -867,12 +872,12 @@ function depthGeometry(node) {
   return geometry;
 }
 
-function viewAngles(site) {
-  return ['yaw', 'pitch'].map(axis => parseFloat(site.track.style.getPropertyValue(`--chapter-view-${axis}`)) || 0);
+function viewAngles(site, plane = revealUnit(site.chapters.slice(1).find(chapter => !chapter.inert) || site.about)) {
+  return ['yaw', 'pitch'].map(axis => parseFloat(plane.style.getPropertyValue(`--chapter-view-${axis}`)) || 0);
 }
 
 function parallaxX(node) {
-  return 0 + parseFloat(revealUnit(node).style.getPropertyValue('--chapter-parallax-x'));
+  return 0 + parseFloat(revealUnit(node).querySelector('.eyebrow').style.getPropertyValue('--chapter-parallax-x'));
 }
 
 function layerOffset(node) {
@@ -933,7 +938,7 @@ function projectedPoint(site, node, layout, x, y) {
   const angle = pose.yaw * Math.PI / 180;
   const localX = (x - originX) * pose.span;
   const localY = y - originY;
-  const [viewYaw, viewPitch] = viewAngles(site).map(degrees => degrees * Math.PI / 180);
+  const [viewYaw, viewPitch] = viewAngles(site, unit).map(degrees => degrees * Math.PI / 180);
   const sceneX = Math.cos(angle) * localX + pose.shift - camera.x;
   const sceneY = localY - camera.y;
   const sceneZ = pose.z - Math.sin(angle) * localX;
@@ -1038,7 +1043,8 @@ await test('internal parallax shares the existing scroll frame and stays still d
   site.jump(site.destination('journal') - site.step * 0.3);
   site.advance(1200);
   const { main, sidebar, stacked } = site.journalPanels;
-  const allowed = new Set([revealUnit(site.series), main, sidebar, stacked, revealUnit(site.archive)]);
+  const allowed = new Set([revealUnit(site.series), main, sidebar, stacked, revealUnit(site.archive)]
+    .map(panel => panel.querySelector('.eyebrow')));
   const before = { reads: site.layoutReads, frames: site.requestedFrames, scrolls: site.scrolls.length, writes: site.domWrites.length };
   site.wheel(120);
   site.advance(1000);
@@ -1206,8 +1212,8 @@ await test('whole-interface mouse parallax coalesces samples and moves only thre
   assert.equal(site.pendingFrames, 0);
   assert.ok(site.domWrites.slice(writes).every(write => write.kind === 'style' && (
     ([site.track, site.header, site.progress].includes(write.target) && write.name === 'translate')
-    || (write.target === site.track && ['--chapter-view-yaw', '--chapter-view-pitch'].includes(write.name))
-    || (write.target.classList.contains('chapter-panel') && ['--chapter-light-left', '--chapter-light-right'].includes(write.name))
+    || (write.target.classList.contains('chapter-reveal-unit') && ['--chapter-view-yaw', '--chapter-view-pitch'].includes(write.name))
+    || (write.target.classList.contains('chapter-panel-light') && ['--chapter-light-left', '--chapter-light-right'].includes(write.name))
   )), 'mouse frames only update parent translation, shared view angles and local material opacity');
   for (const hud of [site.header, site.progress]) {
     assert.equal(hud.style.getPropertyValue('--chapter-view-yaw'), '');

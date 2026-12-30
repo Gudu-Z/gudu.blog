@@ -1,5 +1,26 @@
 @charset "UTF-8";
 
+/* Only the plane itself uses these values. Inheriting the camera matrix
+   would invalidate all text, cards and SVGs on every pointer frame.
+   The universal syntax preserves the var() fallbacks before first layout. */
+@property --chapter-entrance-x { syntax: "*"; inherits: false; }
+@property --chapter-view-yaw { syntax: "*"; inherits: false; }
+@property --chapter-view-pitch { syntax: "*"; inherits: false; }
+@property --chapter-camera-x { syntax: "*"; inherits: false; }
+@property --chapter-camera-y { syntax: "*"; inherits: false; }
+@property --chapter-perspective { syntax: "*"; inherits: false; }
+@property --chapter-depth-origin-x { syntax: "*"; inherits: false; }
+@property --chapter-depth-origin-y { syntax: "*"; inherits: false; }
+@property --chapter-depth-yaw { syntax: "*"; inherits: false; }
+@property --chapter-depth-z { syntax: "*"; inherits: false; }
+@property --chapter-depth-x { syntax: "*"; inherits: false; }
+@property --chapter-depth-span { syntax: "*"; inherits: false; }
+@property --chapter-plate-transform { syntax: "*"; inherits: false; }
+@property --chapter-position { syntax: "*"; inherits: false; }
+@property --site-progress { syntax: "*"; inherits: false; }
+@property --chapter-marker-x { syntax: "*"; inherits: false; }
+@property --chapter-parallax-x { syntax: "*"; inherits: false; }
+
 /* The home page shares one persistent sky; each chapter sits in front of it. */
 .home-page {
   /* Share the header height with the content clipping boundary. */

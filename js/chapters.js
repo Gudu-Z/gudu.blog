@@ -50,6 +50,7 @@
   let pointerNavX = 0;
   let pointerNavY = 0;
   const pointerLayer = { x: 0, y: 0, targetX: 0, targetY: 0 };
+  let viewYaw = '0.000deg', viewPitch = '0.000deg';
   let lastFrame = 0;
   let active = true;
   let initialized = false;
@@ -102,6 +103,7 @@
   // their visibility and text-reveal timing still remain independent.
   const unitsByElement = new Map(revealUnits.map(unit => [unit.element, unit]));
   for (const unit of revealUnits) {
+    if (unit.isPanel) unit.lights = unit.element.querySelectorAll('.chapter-panel-light');
     const ownerId = unit.element.dataset.depthOwner;
     const owner = ownerId ? unitsByElement.get(document.getElementById(ownerId)) : null;
     const compactOwnerId = unit.element.dataset.depthOwnerCompact;
@@ -139,6 +141,11 @@
   // Every inline style and inert state the strip writes, so it can hand the
   // page over clean when the vertical phone page takes it (standDown).
   const styleValues = new Map();
+  // These are the only leaves with an internal translate in chapters.css.
+  // Search can replace the post cards without changing their parent's size.
+  const innerLayers = '.series-path-mark, .series-empty-label, .series-reading-index, .eyebrow, '
+    + '.empty-orbit, .empty-kicker, .post-number, .post-card-meta, .archive-year > h3, '
+    + '.archive-group > h3, .archive-year time, .archive-item time, .archive-empty, .subscribe-note > svg';
   const inertElements = new Set();
   // Phones read the chapters as one vertical page (js/chapters-vertical.js).
   let verticalMode = false;
@@ -354,7 +361,7 @@
       setClass(element, 'is-chapter-immediate', true);
       setClass(element, 'is-chapter-scanning', false);
       setUnitDepth(unit, 0);
-      if (unit.hasParallax) setStyle(element, '--chapter-parallax-x', '0.000px');
+      if (unit.hasParallax) setInnerParallax(unit, '0.000px');
     }
   }
 
@@ -414,6 +421,19 @@
     setStyle(unit.element, '--chapter-depth-span', span.toFixed(6));
     unit.depthYaw = yaw;
     unit.depthEnabled = Boolean(enabled && surface);
+    setUnitView(unit);
+  }
+
+  function setInnerParallax(unit, offset) {
+    if (unit.offset === offset && unit.layers) return;
+    unit.offset = offset;
+    unit.layers ??= unit.element.querySelectorAll(innerLayers);
+    for (const layer of unit.layers) setStyle(layer, '--chapter-parallax-x', offset);
+  }
+
+  function setUnitView(unit) {
+    setStyle(unit.element, '--chapter-view-yaw', viewYaw);
+    setStyle(unit.element, '--chapter-view-pitch', viewPitch);
     setUnitLight(unit);
   }
 
@@ -426,8 +446,14 @@
     const facing = -0.48 * Math.sin(yaw)
       + 0.36 * Math.sin(pitch) * Math.cos(yaw)
       + 0.8 * Math.cos(pitch) * Math.cos(yaw);
-    setStyle(unit.element, '--chapter-light-left', (unit.depthEnabled ? clamp((facing - 0.45) / 0.45, 0, 1) : 0).toFixed(3));
-    setStyle(unit.element, '--chapter-light-right', (unit.depthEnabled ? clamp((0.82 - facing) / 0.82, 0, 1) : 0).toFixed(3));
+    const left = (unit.depthEnabled ? clamp((facing - 0.45) / 0.45, 0, 1) : 0).toFixed(3);
+    const right = (unit.depthEnabled ? clamp((0.82 - facing) / 0.82, 0, 1) : 0).toFixed(3);
+    // Only the light's two pseudo-elements need the opacity, including
+    // each independent facet when the category panel unfolds.
+    for (const light of unit.lights) {
+      setStyle(light, '--chapter-light-left', left);
+      setStyle(light, '--chapter-light-right', right);
+    }
   }
 
   function updateUnitDepth(unit, left, top, enabled) {
@@ -572,13 +598,19 @@
       const verticalMovement = group.lastScroll === null ? 0 : scroll - group.lastScroll;
       group.lastScroll = scroll;
       // A hidden card must not make its still-visible siblings inert.
+      group.inView = left + bounds.width > -12 && left < window.innerWidth + 12;
       setInert(chapter, !visible || left + bounds.width <= 1 || left >= window.innerWidth - 1);
       for (const unit of units) {
         const card = unit.bounds;
         const cardLeft = left + card.left;
         const cardTop = card.top - scroll;
-        updateUnitDepth(unit, cardLeft + heroSlide, cardTop, depthEnabled);
-        if (unit.hasParallax) setStyle(unit.element, '--chapter-parallax-x', `${parallaxX.toFixed(3)}px`);
+        // The whole section clips its children. Keep the last projection
+        // while it is outside the strip, but always apply mode changes,
+        // the Hero's slide and the first frame back inside the margin.
+        if (group.inView || heroPhase !== null || unit.depthEnabled !== depthEnabled) {
+          updateUnitDepth(unit, cardLeft + heroSlide, cardTop, depthEnabled);
+        }
+        if (unit.hasParallax) setInnerParallax(unit, `${parallaxX.toFixed(3)}px`);
         updateReveal(unit, {
           x: {
             intersection: Math.max(0, Math.min(window.innerWidth, left + bounds.width, cardLeft + card.width) - Math.max(0, left, cardLeft)),
@@ -715,9 +747,14 @@
     paintRailHover();
     // These angles sit inside each unit's shared camera projection, before its
     // world position. Outside text therefore stays on its owner's plane.
-    setStyle(track, '--chapter-view-yaw', `${(-x / 8 * 1.5).toFixed(3)}deg`);
-    setStyle(track, '--chapter-view-pitch', `${(vertical / 5 * 0.8).toFixed(3)}deg`);
-    for (const unit of revealUnits) setUnitLight(unit);
+    viewYaw = `${(-x / 8 * 1.5).toFixed(3)}deg`;
+    viewPitch = `${(vertical / 5 * 0.8).toFixed(3)}deg`;
+    // Sections clip their contents. Offscreen planes pick up the same view
+    // in setUnitDepth before scrolling can bring them back into view.
+    for (const group of revealGroups) {
+      if (moved && !group.inView) continue;
+      for (const unit of group.units) setUnitView(unit);
+    }
   }
 
   function holdPointerParallax() {
@@ -735,6 +772,7 @@
     if (verticalMode) return;
     if (!force && (pointerPressed || scrub || pointerEditing())) { holdPointerParallax(); return; }
     if (force) pointerPressed = false;
+    if (!force && !pointerLayer.x && !pointerLayer.y && !pointerLayer.targetX && !pointerLayer.targetY) return;
     pointerLayer.x = pointerLayer.y = pointerLayer.targetX = pointerLayer.targetY = 0;
     holdPointerParallax();
     paintPointerParallax();
@@ -1888,6 +1926,15 @@
     update(false, true);
   });
   const layoutObserver = new ResizeObserver(reflow);
+  const postList = document.querySelector('#posts-list');
+  if (postList) {
+    const unit = unitsByElement.get(postList.closest('.chapter-panel'));
+    if (unit?.hasParallax) new MutationObserver(() => {
+      for (const layer of unit.layers || []) if (!layer.isConnected) styleValues.delete(layer);
+      unit.layers = null;
+      if (!verticalMode && unit.offset) setInnerParallax(unit, unit.offset);
+    }).observe(postList, { childList: true });
+  }
   function observeLayout() {
     layoutObserver.observe(viewport);
     for (const chapter of chapters) layoutObserver.observe(chapter);
@@ -1917,6 +1964,7 @@
     touching = false;
     entryGesture = false;
     for (const unit of revealUnits) {
+      unit.layers = null;
       for (const name of ['is-chapter-immediate', 'is-chapter-scanning', 'is-chapter-departing', 'is-chapter-closing', 'is-chapter-calibrating']) {
         setClass(unit.element, name, false);
       }

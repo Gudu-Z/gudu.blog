@@ -50,6 +50,8 @@
   let activeSince = null;
   let width = 0;
   let height = 0;
+  let stageLeft = 0;
+  let stageTop = 0;
   let catalogue = [];
   let starList = [];
   let starField;
@@ -190,6 +192,7 @@
     clock.dateTime = now.toISOString();
     clockDate.textContent = `${parts.year}.${parts.month}.${parts.day}`;
     clockTime.textContent = `${parts.hour}:${parts.minute}:${parts.second}`;
+    clock.style.setProperty('--hero-second', now.getSeconds() / 60);
     clock.setAttribute('aria-label', `当前本地时间：${clockFormatter.format(now)}`);
     if (!document.hidden) clockTimer = setTimeout(updateClock, 1005 - now.getMilliseconds());
   }
@@ -225,6 +228,8 @@
   function resize() {
     if (!pageActive || document.hidden) return;
     const bounds = stage.getBoundingClientRect();
+    stageLeft = bounds.left;
+    stageTop = bounds.top;
     const dimensionsChanged = width !== bounds.width || height !== bounds.height;
     width = bounds.width;
     height = bounds.height;
@@ -418,11 +423,15 @@
     } else drawStars();
   }
 
-  function drawParallax(time) {
-    drawSky(time);
+  function drawParallax(time, betweenFrames = false) {
     const wave = transitions?.current;
+    const moved = pointer.x !== layerX || pointer.y !== layerY;
+    // Drift shares the disk's budget. Keep pointer, camera and theme updates
+    // responsive while a GPU frame is in flight.
+    if (!betweenFrames || moved || introMoving || catalogMoving || wave || beaming
+        || fieldNeedsResize) drawSky(time);
     if (wave || titleLens?.wave) titleLens?.update(wave);
-    if (pointer.x !== layerX || pointer.y !== layerY) {
+    if (moved) {
       layerX = pointer.x;
       layerY = pointer.y;
       for (const { element, depth } of layers) {
@@ -518,8 +527,13 @@
     const requestedInterval = animated
       ? blackHole.getFrameInterval?.(((!settled || introMoving) && chapterProgress === 0) || transitions?.target != null || catalogMoving)
         ?? blackHole.frameInterval : 1000 / 60;
-    const frameInterval = Number.isFinite(requestedInterval) && requestedInterval > 0
+    const interval = Number.isFinite(requestedInterval) && requestedInterval > 0
       ? requestedInterval : 1000 / 30;
+    // Behind the reading panels the distant disk moves much less on screen.
+    // Leave headroom for their transforms without throttling a camera move.
+    const background = chapterProgress === 1 && !entranceGlow && !catalogMoving
+      && !transitions?.target && !introMoving && settled;
+    const frameInterval = background && animated ? Math.max(interval, 1000 / 20) : interval;
     // Retain fractional cadence across 60/75/120/144 Hz displays. A busy GPU
     // cannot consume a due frame; submit its latest camera on the next free tick.
     // While the day/night beam is up, the switch itself draws each frame.
@@ -531,9 +545,9 @@
         lastRender += Math.max(1, Math.floor((timestamp - lastRender + 1) / frameInterval)) * frameInterval;
       }
     } else {
-      // The sky, pointer and foreground can still draw at display cadence.
+      // Keep the foreground responsive while a GPU frame is in flight.
       window.ThemeLens?.paintPanels();
-      drawParallax(sceneTime());
+      drawParallax(sceneTime(), true);
     }
     // Rendering may slow under GPU load, but the active scene clock keeps time.
     if (animated || !settled) frame = requestAnimationFrame(tick);
@@ -714,11 +728,13 @@
   });
 
   hero.addEventListener('pointermove', event => {
-    if (!pageActive || document.hidden || loading || paused || !finePointer.matches || event.pointerType === 'touch') return;
-    const rect = hero.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    pointer.targetX = ((event.clientX - rect.left) / rect.width - 0.5) * 2;
-    pointer.targetY = ((event.clientY - rect.top) / rect.height - 0.5) * 2;
+    if (!pageActive || document.hidden || loading || paused || chapterProgress > 0
+        || !finePointer.matches || event.pointerType === 'touch') return;
+    // At the hero the stage is fixed. Its resize measurement also gives
+    // the pointer frame, without forcing layout on every raw mouse event.
+    if (!width || !height) return;
+    pointer.targetX = ((event.clientX - stageLeft) / width - 0.5) * 2;
+    pointer.targetY = ((event.clientY - stageTop) / height - 0.5) * 2;
     start();
   }, { passive: true });
   hero.addEventListener('pointerleave', () => { pointer.targetX = pointer.targetY = 0; start(); });

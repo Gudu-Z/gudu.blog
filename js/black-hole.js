@@ -779,6 +779,15 @@
         gl_FragColor = vec4(scene.rgb * (0.94 + grain * 0.12) / max(scene.a, 0.001), scene.a * fade);
         return;
       }
+      #ifndef BEAM
+        // At full daylight the horizontal blur was skipped. Avoid the 13
+        // full-screen taps of its vertical pass too, keeping straight alpha.
+        if (u_day >= 1.0) {
+          float alpha = max(scene.a, max(scene.r, max(scene.g, scene.b)));
+          gl_FragColor = vec4(scene.rgb / max(alpha, 0.001), alpha);
+          return;
+        }
+      #endif
       vec3 glow = vec3(0.0);
       float weights = 0.0;
       for (int i = -6; i <= 6; i++) {
@@ -1245,6 +1254,7 @@
       this.inkTexture = this.inkLightTexture = null;
       this.inkSplatter = null;
       this.particleSky = null;
+      this.starAtlas = null;
       this.scene = this.bloom = this.composite = null;
       this.sceneTarget = this.bloomTarget = null;
       this.beamPrograms = this.beamBuild = this.beam = null;
@@ -1406,6 +1416,7 @@
       this.composite = theme.composite;
       this.bloom = theme.bloom;
       this.particleSky = theme.particleSky;
+      this.starAtlas = null;
       // The atlas uses the actual requested viewport. Allocate its geometry
       // only on first minimal activation, never for an ink-only visit.
       this.ready = true;
@@ -1574,6 +1585,16 @@
       gl.uniform1i(program.uniforms[name], index);
     }
 
+    updateStarAtlas(time, x, y) {
+      // Distant drift is subpixel between disk frames. Skip the adjacent
+      // 30 Hz sample, but refresh at 20 Hz even with a few ms of jitter.
+      const last = this.starAtlas;
+      if (last && last.x === x && last.y === y && last.pitch === this.pitch
+          && time > last.time && time - last.time < 0.043) return;
+      this.particleSky.render(time, x, y, 0, this.pitch);
+      this.starAtlas = { time, x, y, pitch: this.pitch };
+    }
+
     render(time, x, y, chapter = this.chapter, entranceGlow = 0, transition = null) {
       this.chapter = Math.max(0, Math.min(1, Number(chapter) || 0));
       this.pointer = [Number(x) || 0, Number(y) || 0];
@@ -1591,7 +1612,7 @@
         this.timerQuery.beginQueryEXT(this.timerQuery.TIME_ELAPSED_EXT, this.gpuQuery);
         this.gpuTimingValid = true;
       }
-      if (this.style !== 'ink') this.particleSky.render(time, x * (1 - this.chapter), y * (1 - this.chapter), 0, this.pitch);
+      if (this.style !== 'ink') this.updateStarAtlas(time, x * (1 - this.chapter), y * (1 - this.chapter));
       // The page entrance frames another part of the same virtual figure.
       const crop = this.viewCrop();
       // While the day/night beam is up, its mask is drawn first and the
@@ -1858,6 +1879,7 @@
       this.resources = [];
       this.gpuQuery = this.gpuSync = this.inkSplatter = null;
       this.particleSky = null;
+      this.starAtlas = null;
       this.themePrograms?.clear();
     }
 
