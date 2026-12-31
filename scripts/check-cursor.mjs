@@ -25,6 +25,7 @@ function eventTarget(extra = {}) {
 const roles = {
   '.header-search': 'search', '.site-header': 'header', '.chapter-progress': 'progress', '.chapter-progress-rail': 'axis',
   '.chapter-progress-marker': 'marker', '[data-chapter-link]': 'station', '.chapter-station-title': 'title',
+  '.black-hole-switch': 'sphere',
 };
 const role = selector => roles[selector] || (selector.includes('textarea') ? 'editable'
   : selector.includes('a[href]') ? 'clickable' : assert.fail(`unmodeled selector: ${selector}`));
@@ -59,6 +60,15 @@ function browser({ fine = true, reduced = false } = {}) {
       this.attributes = new Map();
     }
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
+    animate(keyframes, timing) {
+      this.animation = {
+        keyframes, timing, playbackRate: 1, paused: false,
+        pause() { this.paused = true; },
+        play() { this.paused = false; },
+        updatePlaybackRate(rate) { this.playbackRate = rate; },
+      };
+      return this.animation;
+    }
     append(...children) {
       for (const child of children) {
         child.parentElement = this;
@@ -86,12 +96,14 @@ function browser({ fine = true, reduced = false } = {}) {
     body,
     hidden: false,
     createElement: () => new Element(),
+    createElementNS: () => new Element(),
     elementFromPoint: () => { hitTests++; return pointTarget; },
   });
-  const window = eventTarget();
+  const window = eventTarget({ SiteBlackHole: {} });
   const finePointer = eventTarget({ matches: fine });
   const motion = eventTarget({ matches: reduced });
   runInNewContext(source, {
+    window,
     document,
     performance: { now: () => now },
     matchMedia: query => query === '(hover: hover) and (pointer: fine)' ? finePointer
@@ -105,7 +117,8 @@ function browser({ fine = true, reduced = false } = {}) {
   }, { timeout: 1000 });
 
   const layer = body.children[0];
-  const [topLeft, topRight, bottomLeft, bottomRight, dot] = layer.children;
+  const [topLeft, topRight, bottomLeft, bottomRight, dot, ring] = layer.children;
+  const sphere = new Element({ roles: ['clickable', 'sphere'], rect: { left: 540, top: 200, width: 300, height: 300 } });
   const plain = new Element();
   const card = new Element({ roles: ['clickable'], rect: { left: 100, top: 200, width: 160, height: 40 } });
   const inside = new Element();
@@ -131,13 +144,14 @@ function browser({ fine = true, reduced = false } = {}) {
 
   const fire = (type, properties = {}) => window.dispatchEvent({ type, ...properties });
   const point = element => {
-    const match = element.style.getPropertyValue('transform').match(/^translate3d\((-?\d+)px, (-?\d+)px, 0\)$/);
+    const match = element.style.getPropertyValue('transform').match(/^translate3d\((-?\d+(?:\.\d+)?)px, (-?\d+(?:\.\d+)?)px, 0\)$/);
     assert.ok(match, `unexpected transform: ${element.style.getPropertyValue('transform')}`);
     return match.slice(1).map(Number);
   };
   return {
     html, layer, dot, plain, card, inside, station, progress, track, axis, marker, handle, search, searchButton, searchInput, field, finePointer, document,
-    fire,
+    fire, motion, ring, sphere, scene: window.SiteBlackHole, spin: ring.children[0].animation,
+    diameter: () => parseFloat(ring.style.getPropertyValue('width')),
     move(target, clientX, clientY, properties = {}) { fire('pointermove', { pointerType: 'mouse', target, clientX, clientY, buttons: 0, ...properties }); },
     advance(duration) {
       const until = now + duration;
@@ -172,20 +186,23 @@ await test('the system cursor stays until the first mouse move, then a frame app
   assert.equal(site.has('is-visible'), true);
   site.advance(16);
   assert.deepEqual(site.corners(), [[291, 391], [309, 391], [291, 409], [309, 409]], 'the first frame appears in place');
-  assert.deepEqual(site.point(site.dot), [299, 399]);
+  assert.deepEqual(site.point(site.dot), [300, 400]);
   assert.equal(site.arm(), '5px');
 });
 
-await test('the frame trails the point and stops requesting frames once settled, while reduced motion snaps', () => {
+await test('the ring trails the dot independently of the original frame, and reduced motion snaps both', () => {
   const site = browser();
   site.move(site.plain, 300, 400);
   site.advance(16);
   site.move(site.plain, 340, 400);
   site.advance(16);
-  const [[left]] = site.corners();
-  assert.ok(left > 291 && left < 331, 'one frame later the frame is still on its way');
-  assert.deepEqual(site.point(site.dot), [339, 399], 'the point itself never lags');
+  const [[left], [right]] = site.corners();
+  const [ringX] = site.point(site.ring);
+  assert.equal((left + right) / 2, Math.round(300 + 40 * (1 - Math.exp(-16 / 50))));
+  assert.ok(ringX > right && ringX < 340 && ringX >= 338.52);
+  assert.deepEqual(site.point(site.dot), [340, 400], 'the point itself never lags');
   site.advance(400);
+  assert.deepEqual(site.point(site.ring), [340, 400]);
   assert.deepEqual(site.corners()[0], [331, 391]);
   assert.equal(site.pendingFrames, 0, 'a settled frame requests no more animation frames');
 
@@ -195,7 +212,36 @@ await test('the frame trails the point and stops requesting frames once settled,
   reduced.move(reduced.plain, 340, 400);
   reduced.advance(16);
   assert.deepEqual(reduced.corners()[0], [331, 391]);
+  assert.deepEqual(reduced.point(reduced.ring), [340, 400]);
   assert.equal(reduced.pendingFrames, 0);
+});
+
+function checkDotInsideRing(site) {
+  const [rx, ry] = site.point(site.ring);
+  const [x, y] = site.point(site.dot);
+  const offset = Math.hypot(rx - x, ry - y);
+  // Check the largest pressed dot against the thickest stroke, even on release.
+  assert.ok(offset + 3 * 1.1 / 2 < site.diameter() / 2 - 0.75);
+}
+
+await test('diagonal flicks and reversals keep the entire dot inside the ring through press and release', () => {
+  const site = browser();
+  site.move(site.plain, 150, 150);
+  site.advance(16);
+  for (const event of [null, 'pointerdown', 'pointerup']) {
+    if (event) site.fire(event, { pointerType: 'mouse', button: 0 });
+    for (const [x, y, ms] of [[1400, 900, 16], [80, 44, 8], [980.45, 120.6, 7], [62, 712, 16], [71, 44, 12]]) {
+      site.move(site.plain, x, y);
+      site.advance(ms);
+      assert.deepEqual(site.point(site.dot), [Math.round(x), Math.round(y)]);
+      assert.ok(site.diameter() >= 6 && site.diameter() <= 8);
+      checkDotInsideRing(site);
+    }
+    site.advance(600);
+    assert.equal(site.diameter(), event === 'pointerdown' ? 6 : 8);
+    assert.equal(site.pendingFrames, 0);
+    assert.equal(site.layoutReads, 0);
+  }
 });
 
 await test('links and cards lock the frame onto their edges with an orange point, then release it', () => {
@@ -205,11 +251,153 @@ await test('links and cards lock the frame onto their edges with an orange point
   site.advance(600);
   assert.deepEqual(site.corners(), [[95, 195], [265, 195], [95, 245], [265, 245]], 'the frame sits 5px outside the target');
   assert.equal(site.arm(), '7px', 'arms scale with the shorter side of the target');
+  assert.deepEqual(site.point(site.ring), [150, 210]);
   site.move(site.plain, 600, 600);
+  site.advance(16);
+  const [[l], [r]] = site.corners();
+  checkDotInsideRing(site);
+  assert.ok(r - l > 18 && r - l < 170, 'a card closes smoothly');
   site.advance(600);
   assert.equal(site.has('is-locked'), false);
   assert.deepEqual(site.corners()[0], [591, 591]);
   assert.equal(site.arm(), '5px');
+});
+
+await test('the ring opens around the rendered sphere and slows while the corners stay with the pointer', () => {
+  const site = browser();
+  let camera = { x: 693, y: 352 };
+  site.scene.lensCamera = () => camera;
+  assert.ok(site.spin.paused);
+  const arcs = site.ring.children[0].children;
+  assert.deepEqual(arcs.map(arc => arc.attributes.get('transform')), ['rotate(0)', 'rotate(120)', 'rotate(240)']);
+  site.move(site.plain, 470, 320);
+  site.advance(32);
+  assert.equal(site.spin.paused, false);
+  assert.equal(site.spin.timing.duration, 8000);
+  assert.equal(site.spin.timing.iterations, Infinity);
+  assert.equal(site.diameter(), 8);
+  assert.deepEqual(site.point(site.ring), [470, 320]);
+  site.move(site.sphere, 580, 310);
+  site.advance(160);
+  const partial = site.diameter();
+  const speed = site.spin.playbackRate;
+  assert.ok(partial > 8 && partial < 322 && speed > 0.1 && speed < 1);
+  site.advance(500);
+  assert.deepEqual(site.corners(), [[571, 301], [589, 301], [571, 319], [589, 319]]);
+  assert.deepEqual(site.point(site.ring), [693, 352]);
+  assert.equal(site.diameter(), 322);
+  assert.ok(site.spin.playbackRate > 0 && site.spin.playbackRate < speed);
+  assert.equal(site.pendingFrames, 0);
+  camera = { x: 696, y: 353 };
+  site.move(site.sphere, 705, 355);
+  site.advance(600);
+  assert.deepEqual(site.point(site.ring), [696, 353]);
+  assert.deepEqual(site.corners()[0], [696, 346]);
+  site.fire('pointerdown', { pointerType: 'mouse', button: 0 });
+  site.advance(400);
+  assert.equal(site.diameter(), 316);
+  site.fire('pointerup', { pointerType: 'mouse', button: 0 });
+  site.move(site.card, 121, 221);
+  site.advance(720);
+  assert.deepEqual(site.point(site.ring), [121, 221]);
+  assert.equal(site.diameter(), 8);
+  assert.equal(site.spin.playbackRate, 1);
+  assert.deepEqual(site.corners()[0], [95, 195]);
+});
+
+await test('the original ring opens in 380 ms and retracts in 260 ms without changing the locked rotation speed', () => {
+  const site = browser();
+  site.move(site.plain, 500, 350);
+  site.advance(16);
+  site.move(site.sphere, 570, 350);
+  site.advance(190);
+  assert.equal(site.diameter(), 165);
+  site.advance(190);
+  assert.equal(site.diameter(), 322);
+  assert.ok(Math.abs(site.spin.playbackRate - 0.1) < 0.001);
+  site.move(site.plain, 510, 350);
+  site.advance(130);
+  assert.equal(site.diameter(), 165);
+  checkDotInsideRing(site);
+  site.advance(130);
+  assert.equal(site.diameter(), 8);
+  assert.equal(site.spin.playbackRate, 1);
+});
+
+await test('the fallback ring reverses mid-lock, releases on scroll and sleeps when hidden', () => {
+  const site = browser();
+  site.move(site.sphere, 560, 350);
+  site.advance(192);
+  const diameter = site.diameter();
+  const speed = site.spin.playbackRate;
+  site.move(site.plain, 535, 350);
+  site.advance(32);
+  assert.ok(site.diameter() < diameter && site.diameter() > 8);
+  assert.ok(site.spin.playbackRate > speed && site.spin.playbackRate < 1);
+  site.move(site.sphere, 560, 350);
+  site.advance(600);
+  assert.deepEqual(site.point(site.ring), [690, 350]);
+  site.fire('scroll');
+  site.advance(600);
+  assert.deepEqual(site.point(site.ring), [560, 350]);
+  assert.equal(site.diameter(), 8);
+  assert.equal(site.pendingFrames, 0);
+  site.move(site.field, 70, 515);
+  assert.ok(site.spin.paused);
+  site.move(site.plain, 32, 42);
+  assert.equal(site.spin.paused, false);
+  site.fire('blur');
+  assert.ok(site.spin.paused);
+});
+
+await test('a stationary pointer rechecks the sphere after entry, resize, theme change and dragging out', () => {
+  const site = browser();
+  site.html.classList.add('is-intro');
+  site.move(site.sphere, 600, 350);
+  site.advance(600);
+  assert.equal(site.diameter(), 8);
+  site.html.classList.remove('is-intro');
+  site.pointTarget = site.sphere;
+  site.fire('site:intro-complete');
+  site.advance(600);
+  assert.equal(site.diameter(), 322);
+  site.sphere.rect = { left: 520, top: 200, width: 220, height: 220 };
+  site.fire('resize');
+  site.advance(600);
+  assert.equal(site.diameter(), 242);
+  assert.deepEqual(site.point(site.ring), [630, 310]);
+  site.scene.lensCamera = () => ({ x: 635, y: 314 });
+  site.fire('site:theme');
+  site.advance(600);
+  assert.deepEqual(site.point(site.ring), [635, 314]);
+  site.fire('pointerdown', { pointerType: 'mouse', button: 0 });
+  site.move(site.plain, 405, 330);
+  site.pointTarget = site.plain;
+  site.fire('pointerup', { pointerType: 'mouse', button: 0 });
+  site.advance(600);
+  assert.deepEqual(site.point(site.ring), [405, 330]);
+  assert.equal(site.diameter(), 8);
+  site.move(site.sphere, 600, 350);
+  site.advance(600);
+  site.fire('site:chapter', { detail: { progress: 0.01 } });
+  site.advance(600);
+  assert.equal(site.diameter(), 8);
+  assert.equal(site.pendingFrames, 0);
+});
+
+await test('reduced motion removes rotation and expansion without changing sphere selection', () => {
+  const site = browser({ reduced: true });
+  site.move(site.sphere, 600, 350);
+  site.advance(16);
+  assert.ok(site.spin.paused);
+  assert.equal(site.diameter(), 322);
+  assert.deepEqual(site.corners()[0], [591, 341]);
+  site.move(site.plain, 480, 350);
+  site.advance(16);
+  assert.equal(site.diameter(), 8);
+  site.motion.matches = false;
+  site.motion.dispatchEvent({ type: 'change' });
+  assert.equal(site.spin.paused, false);
 });
 
 await test('a ruler station frames its whole segment of the ruler', () => {
@@ -363,17 +551,47 @@ await test('the fixed ruler keeps its station framed while the strip scrolls, bu
   assert.equal(site.has('is-grip'), false);
 });
 
-await test('pressing contracts the frame by 3px and releasing restores it', () => {
+await test('a tap between frames contracts the ring once, and reduced motion only tracks a held press', () => {
+  const site = browser();
+  site.move(site.plain, 300, 400);
+  site.advance(16);
+  site.fire('pointerdown', { pointerType: 'mouse', button: 0 });
+  site.fire('pointerup');
+  site.advance(16);
+  assert.ok(site.diameter() > 6 && site.diameter() < 8);
+  site.advance(49);
+  assert.equal(site.diameter(), 6);
+  site.advance(160);
+  assert.equal(site.diameter(), 8);
+  assert.equal(site.pendingFrames, 0);
+
+  const reduced = browser({ reduced: true });
+  reduced.move(reduced.plain, 300, 400);
+  reduced.advance(16);
+  reduced.fire('pointerdown', { pointerType: 'mouse', button: 0 });
+  reduced.advance(16);
+  assert.equal(reduced.diameter(), 6);
+  reduced.fire('pointerup');
+  reduced.advance(16);
+  assert.equal(reduced.diameter(), 8);
+  assert.equal(reduced.pendingFrames, 0);
+});
+
+await test('pressing contracts the ring and frame, and releasing restores both', () => {
   const site = browser();
   site.move(site.plain, 300, 400);
   site.advance(16);
   site.fire('pointerdown', { pointerType: 'mouse', button: 0 });
   assert.equal(site.has('is-pressed'), true);
-  site.advance(400);
+  site.advance(32);
+  assert.ok(site.diameter() > 6 && site.diameter() < 8);
+  site.advance(368);
+  assert.equal(site.diameter(), 6);
   assert.deepEqual(site.corners()[0], [294, 394]);
   site.fire('pointerup', { pointerType: 'mouse', button: 0 });
   assert.equal(site.has('is-pressed'), false);
   site.advance(400);
+  assert.equal(site.diameter(), 8);
   assert.deepEqual(site.corners()[0], [291, 391]);
   site.fire('pointerdown', { pointerType: 'mouse', button: 2 });
   assert.equal(site.has('is-pressed'), false, 'only the primary button presses the frame');
@@ -381,8 +599,11 @@ await test('pressing contracts the frame by 3px and releasing restores it', () =
   site.fire('pointerdown', { pointerType: 'mouse', button: 0 });
   site.advance(600);
   assert.deepEqual(site.corners()[0], [98, 198], 'a locked frame also tightens around its target');
+  assert.equal(site.diameter(), 6);
   site.fire('pointercancel');
   assert.equal(site.has('is-pressed'), false);
+  site.advance(200);
+  assert.equal(site.diameter(), 8);
 });
 
 await test('a locked frame follows its moving target briefly after movement, then reads no more layout', () => {
@@ -442,6 +663,7 @@ await test('leaving the window, blurring or hiding the page hides the frame, whi
   site.move(site.plain, 800, 500);
   site.advance(16);
   assert.deepEqual(site.corners()[0], [791, 491], 'returning does not slide in from the old spot');
+  assert.deepEqual(site.point(site.ring), [800, 500]);
   site.fire('blur');
   assert.equal(site.has('is-visible'), false);
   site.move(site.plain, 800, 500);

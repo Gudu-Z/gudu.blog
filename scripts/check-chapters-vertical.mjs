@@ -417,6 +417,58 @@ test('section links, catalog search and linked URLs land on their chapter', { sk
 });
 
 const desktop = { width: 1600, height: 860, mobile: false };
+
+test('the three cursor arcs spin in place at pointer and black hole size', { skip }, async () => {
+  const page = await open('/?intro=short#home', desktop);
+  try {
+    const sphere = await evaluate(page, `(() => {
+      const box = document.querySelector('.black-hole-switch').getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    })()`);
+    for (const [x, y, locked] of [[150, 480, false], [sphere.x, sphere.y, true], [150, 480, false]]) {
+      await mouse(page, 'mouseMoved', x, y);
+      await waitFor(page, "document.querySelector('.site-cursor.is-visible')");
+      await sleep(500);
+      // A centered wrapper can still contain a displaced SVG. Check the
+      // local origin of each painted arc in page coordinates through a turn.
+      const result = await evaluate(page, `(() => {
+        const ring = document.querySelector('.site-cursor-ring');
+        const spin = ring.querySelector('svg').getAnimations()[0];
+        const paths = [...ring.querySelectorAll('path')];
+        const rect = ring.getBoundingClientRect();
+        const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
+        spin.pause();
+        let drift = 0;
+        for (let i = 0; i < 12; i++) {
+          spin.currentTime = spin.effect.getTiming().duration * i / 12;
+          for (const path of paths) {
+            const center = new DOMPoint(0, 0).matrixTransform(path.getScreenCTM());
+            drift = Math.max(drift, Math.hypot(center.x - cx, center.y - cy));
+          }
+        }
+        spin.play();
+        const matrix = paths[0].getScreenCTM();
+        const dot = document.querySelector('.site-cursor-dot').getBoundingClientRect();
+        return {
+          strokes: paths.map(path => parseFloat(getComputedStyle(path).strokeWidth)),
+          dot: [dot.x + dot.width / 2, dot.y + dot.height / 2, dot.width, dot.height],
+          drift, radius: Math.hypot(matrix.a, matrix.b),
+        };
+      })()`);
+      assert.deepEqual(result.strokes, Array(3).fill(locked ? 1.5 : 1));
+      if (!locked) assert.deepEqual(result.dot, [x, y, 3, 3]);
+      assert.ok(locked ? result.radius > 100 : Math.abs(result.radius - 4) < 0.1);
+      assert.ok(result.drift < 0.1, `cursor arc center drifted ${result.drift}px`);
+    }
+    await mouse(page, 'mousePressed', 150, 480, 1);
+    await waitFor(page, "document.querySelector('.site-cursor-ring').getBoundingClientRect().width === 6");
+    await mouse(page, 'mouseReleased', 150, 480);
+    await waitFor(page, "document.querySelector('.site-cursor-ring').getBoundingClientRect().width === 8");
+  } finally {
+    await close(page);
+  }
+});
+
 // A frame wide for its height, which a catalog of one entry per category
 // still fits. At 1600 × 860 the room past an open row's last entry for its
 // specimen (css/catalog.css) carries such a board past the frame.

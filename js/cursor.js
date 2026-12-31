@@ -1,8 +1,8 @@
 (() => {
   'use strict';
 
-  // The home page replaces the mouse pointer with a focus frame: four corner
-  // ticks around a point that open onto the link, button, card or ruler segment under it.
+  // Four corners open around ordinary controls. On the black hole the ring
+  // opens instead, leaving the corners and the point at the mouse.
   // Text fields, the ruler axis and the ruler cursor draw their own pointer
   // (text cursor, landing hairline, triangle), so there the frame only holds them.
   // Touch, pen and coarse pointers keep the system cursor.
@@ -18,6 +18,12 @@
   // A frame that takes the ruler's shape glides into it, its lag shrinking to
   // nothing over this long, before it sticks to the ruler without lag.
   const morphTime = 120;
+  const ringOpenTime = 380;
+  const ringCloseTime = 260;
+  const ringPadding = 11;
+  const ringLag = 30;
+  // The ring must clear the pressed dot and thick stroke even on release.
+  const ringClearance = (3 * 1.1 + 1.5) / 2 + 0.125;
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
   const layer = document.createElement('div');
@@ -29,7 +35,30 @@
     layer.append(part);
     return part;
   });
+  // Keep translation and rotation on separate elements. Resizing the SVG
+  // leaves the stroke width independent of the sphere's diameter.
+  const ring = document.createElement('span');
+  ring.className = 'site-cursor-ring';
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const rotor = document.createElementNS(svgNS, 'svg');
+  rotor.setAttribute('viewBox', '-1 -1 2 2');
+  // Explicit quarter arcs keep the three 30° gaps independent of stroke
+  // scaling, even at the smallest diameter.
+  for (const angle of [0, 120, 240]) {
+    const arc = document.createElementNS(svgNS, 'path');
+    arc.setAttribute('d', 'M1 0 A1 1 0 0 1 0 1');
+    arc.setAttribute('transform', `rotate(${angle})`);
+    rotor.append(arc);
+  }
+  ring.append(rotor);
+  layer.append(ring);
   document.body.append(layer);
+
+  // A single animation keeps its phase across locks. The cursor's own
+  // animation loop can sleep once its position and playback rate settle.
+  const spin = rotor.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+    { duration: 8000, iterations: Infinity });
+  spin.pause();
 
   const styleValues = new WeakMap();
   let visible = false;
@@ -38,6 +67,13 @@
   let kind = 'point';
   let target = null;
   let box = null;
+  let sphere = null;
+  let spread = 0;
+  let compression = 0;
+  let pressPending = false;
+  let ringX = 0;
+  let ringY = 0;
+  let recheck = false;
   let hoverX = NaN;
   let hoverDrop = 0;
   let pressed = false;
@@ -76,6 +112,9 @@
     const link = node.closest(clickable);
     if (!link) return ['point', null];
     if (link.matches('.chapter-progress-marker')) return ['grip', link];
+    if (link.matches('.black-hole-switch')) {
+      return root.classList.contains('is-intro') ? ['point', null] : ['sphere', link];
+    }
     // A ruler station link fills its whole cell, so the frame holds that segment.
     return ['target', link];
   }
@@ -87,6 +126,16 @@
   function measure() {
     const rect = target?.isConnected ? target.getBoundingClientRect() : null;
     box = rect && (rect.width || rect.height) ? rect : null;
+    if (kind === 'sphere' && box) {
+      // The last rendered camera includes parallax. The button also covers
+      // the static fallback and has a different size for the ink scene.
+      const camera = window.SiteBlackHole?.lensCamera?.();
+      sphere = {
+        x: camera?.x ?? box.left + box.width / 2,
+        y: camera?.y ?? box.top + box.height / 2,
+        diameter: Math.min(box.width, box.height) + 2 * ringPadding,
+      };
+    }
     if (kind !== 'axis' || !target) return;
     // chapters.js writes the settled landing point of a click and clears it from a
     // press until the next move, while its click eases there; the caliper waits on it.
@@ -110,10 +159,61 @@
     }
     if (!changed) return;
     morphStart = performance.now();
-    layer.classList.toggle('is-locked', kind === 'target');
+    layer.classList.toggle('is-locked', kind === 'target' || kind === 'sphere');
     layer.classList.toggle('is-field', kind === 'field');
     layer.classList.toggle('is-axis', kind === 'axis');
     layer.classList.toggle('is-grip', kind === 'grip');
+    syncSpin();
+  }
+
+  function syncSpin() {
+    if (visible && !motion.matches && (kind === 'point' || kind === 'target' || kind === 'sphere')) spin.play();
+    else spin.pause();
+  }
+
+  function drawRing(elapsed) {
+    const opening = kind === 'sphere' && !!box;
+    const dest = opening ? 1 : 0;
+    const previous = spread;
+    spread = motion.matches ? dest
+      : clamp(spread + (opening ? elapsed / ringOpenTime : -elapsed / ringCloseTime), 0, 1);
+    // Reverse from the current size and speed even on a quick boundary crossing.
+    const t = spread * spread * (3 - 2 * spread);
+    if (previous !== spread) spin.updatePlaybackRate(1 - 0.9 * t);
+
+    // The dot is pixel-aligned. Let the ring trail it independently of
+    // the corners, which can be far behind or still closing over a link.
+    const dotX = Math.round(x);
+    const dotY = Math.round(y);
+    let dx = 0;
+    let dy = 0;
+    // Even a tap between two frames gets one short contraction. Keep it
+    // independent of the sphere animation so the spin and lock never restart.
+    const tightening = pressed || pressPending;
+    compression = motion.matches ? Number(pressed)
+      : clamp(compression + (tightening ? elapsed / 65 : -elapsed / 110), 0, 1);
+    if (compression === 1 || motion.matches) pressPending = false;
+    const squeeze = compression * compression * (3 - 2 * compression);
+    let diameter = 8 - 2 * squeeze;
+    if (t > 0) {
+      dx = (sphere.x - dotX) * t;
+      dy = (sphere.y - dotY) * t;
+      diameter += (sphere.diameter - 6 * squeeze - diameter) * t;
+    } else if (kind === 'point' && !motion.matches) {
+      const lag = Math.exp(-elapsed / ringLag);
+      dx = (ringX - dotX) * lag;
+      dy = (ringY - dotY) * lag;
+    }
+    // Bound the radial offset even on diagonal flicks and while retracting.
+    // A sphere lock still follows the camera during a captured press.
+    const distance = Math.hypot(dx, dy);
+    const maxOffset = Math.max(0, diameter / 2 - ringClearance);
+    const scale = opening ? 1 : distance < 0.02 ? 0 : Math.min(1, maxOffset / distance);
+    ringX = dotX + dx * scale;
+    ringY = dotY + dy * scale;
+    setStyle(ring, 'transform', `translate3d(${ringX.toFixed(2)}px, ${ringY.toFixed(2)}px, 0)`);
+    setStyle(ring, 'width', `${diameter.toFixed(2)}px`);
+    return spread !== dest || compression !== Number(pressed) || (!opening && scale > 0);
   }
 
   function goal() {
@@ -140,9 +240,24 @@
     if (!animation && visible) animation = requestAnimationFrame(draw);
   }
 
+  // The sphere can move or disappear under a stationary mouse. Recheck
+  // once on the next frame after the scene has applied its new geometry.
+  function recheckSphere() {
+    if (!visible || pressed || (kind !== 'sphere' && kind !== 'point')) return;
+    recheck = true;
+    schedule();
+  }
+
   function draw(now) {
     animation = 0;
     if (!visible) return;
+    if (recheck) {
+      recheck = false;
+      if (!pressed) {
+        setKind(...classify(document.elementFromPoint(x, y)));
+        lastMove = now;
+      }
+    }
     const elapsed = lastFrame ? Math.min(64, now - lastFrame) : 16;
     lastFrame = now;
     // chapters.js moves a dragged ruler cursor in its own frames after the pointer
@@ -159,7 +274,7 @@
     if (!frame) morphStart = -Infinity;
     const morph = clamp((now - morphStart) / morphTime, 0, 1);
     const snap = motion.matches || !frame || (ruler && morph === 1);
-    const lag = kind === 'point' ? 50 : ruler ? 36 * (1 - morph) : 80;
+    const lag = kind === 'point' || kind === 'sphere' ? 50 : ruler ? 36 * (1 - morph) : 80;
     const ease = snap ? 1 : 1 - Math.exp(-elapsed / lag);
     frame ||= { ...next };
     let moving = false;
@@ -173,9 +288,10 @@
     place(topRight, frame.r, frame.t);
     place(bottomLeft, frame.l, frame.b);
     place(bottomRight, frame.r, frame.b);
-    place(dot, x - 1, y - 1);
+    place(dot, x, y);
     setStyle(layer, '--site-cursor-arm', `${Math.round(next.arm)}px`);
-    if (moving || refreshing) schedule();
+    const ringMoving = drawRing(elapsed);
+    if (moving || refreshing || ringMoving) schedule();
     else lastFrame = 0;
   }
 
@@ -184,14 +300,25 @@
     visible = true;
     // A frame returning to the window appears in place instead of sliding in.
     frame = null;
+    ringX = Math.round(x);
+    ringY = Math.round(y);
     lastFrame = 0;
     root.classList.add('has-site-cursor');
     layer.classList.add('is-visible');
+    syncSpin();
   }
 
   function hide() {
     if (!visible) return;
     visible = false;
+    recheck = false;
+    pressed = false;
+    layer.classList.remove('is-pressed');
+    spread = 0;
+    compression = 0;
+    pressPending = false;
+    spin.pause();
+    spin.updatePlaybackRate(1);
     cancelAnimationFrame(animation);
     animation = 0;
     clearTimeout(scrollTimer);
@@ -209,6 +336,7 @@
     if (event.pointerType !== 'mouse' || !finePointer.matches) { restoreSystemCursor(); return; }
     x = event.clientX;
     y = event.clientY;
+    recheck = false;
     lastMove = performance.now();
     // A press keeps what it started on. A captured ruler press reports the ruler
     // cursor as its target before any drag begins, which would jump the frame to
@@ -222,6 +350,7 @@
   addEventListener('pointerdown', event => {
     if (event.pointerType !== 'mouse' || event.button !== 0) return;
     pressed = true;
+    pressPending = visible && !motion.matches;
     layer.classList.add('is-pressed');
     schedule();
   }, { passive: true });
@@ -230,7 +359,9 @@
     addEventListener(type, () => {
       if (!pressed) return;
       pressed = false;
+      if (type === 'pointercancel') pressPending = false;
       layer.classList.remove('is-pressed');
+      if (kind === 'sphere') recheckSphere();
       schedule();
     }, { passive: true });
   }
@@ -266,8 +397,15 @@
     schedule();
   }, true);
 
+  for (const type of ['resize', 'site:theme', 'site:intro-complete']) addEventListener(type, recheckSphere);
+  addEventListener('site:chapter', event => {
+    if (kind !== 'sphere' || !(event.detail?.progress > 0)) return;
+    setKind('point', null);
+    schedule();
+  });
   document.addEventListener('pointerout', event => { if (!event.relatedTarget) hide(); });
   addEventListener('blur', hide);
   document.addEventListener('visibilitychange', () => { if (document.hidden) hide(); });
+  motion.addEventListener('change', () => { syncSpin(); schedule(); });
   finePointer.addEventListener('change', () => { if (!finePointer.matches) restoreSystemCursor(); });
 })();
